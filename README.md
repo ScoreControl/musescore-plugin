@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎼 ScoreControl — MuseScore Plugin
+# ScoreControl MuseScore Plugin
 
 **Git for sheet music, right inside MuseScore.**
 
@@ -11,17 +11,17 @@ Commit versions of your score, browse its history, and work on branches without 
 ![QML](https://img.shields.io/badge/built_with-QML-41cd52?style=flat-square&logo=qt&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in_development-d4a72c?style=flat-square)
 
-[Installation](#-installing-the-plugin) •
-[Capabilities](#-current-capabilities) •
-[Roadmap](#-roadmap) •
-[Development](#-development-setup) •
-[Troubleshooting](#-troubleshooting)
+[Installation](#installing-the-plugin) •
+[Capabilities](#current-capabilities) •
+[Roadmap](#roadmap) •
+[Development](#development-setup) •
+[Troubleshooting](#troubleshooting)
 
 </div>
 
 ---
 
-## 📖 About
+## About
 
 ScoreControl brings Git-style version control to music notation. This repository holds the **MuseScore plugin**: the panel inside MuseScore where you sign in, create a project for your score, and (soon) commit, pull, and switch branches.
 
@@ -42,7 +42,7 @@ The plugin is the client half of ScoreControl. It talks to the ScoreControl back
 
 ---
 
-## 📦 Installing the plugin
+## Installing the plugin
 
 > [!NOTE]
 > The plugin is developed for **MuseScore Studio 4.x**. It won't load in MuseScore 3, which doesn't ship the Qt Quick version the plugin uses.
@@ -66,9 +66,9 @@ Create a folder named `ScoreControl` inside your plugins folder and put `ScoreCo
 
 | OS | Default plugins folder |
 | --- | --- |
-| 🪟 Windows | `C:\Users\<you>\Documents\MuseScore4\Plugins\` |
-| 🍎 macOS | `~/Documents/MuseScore4/Plugins/` |
-| 🐧 Linux | `~/Documents/MuseScore4/Plugins/` |
+| Windows | `C:\Users\<you>\Documents\MuseScore4\Plugins\` |
+| macOS | `~/Documents/MuseScore4/Plugins/` |
+| Linux | `~/Documents/MuseScore4/Plugins/` |
 
 You can check or change this location in **Preferences → General → Folders → Plugins**.
 
@@ -107,26 +107,26 @@ Restart MuseScore after editing the `.qml` file to pick up changes.
 To give it a keyboard shortcut, select it in **Home → Plugins** and choose **Edit shortcut**.
 
 > [!IMPORTANT]
-> For now, the plugin expects the ScoreControl backend at `http://localhost:3000`. Start it before you log in, or project features won't connect. See [Development setup](#-development-setup).
+> For now, the plugin expects the ScoreControl backend at `http://localhost:3000`. Start it before you log in, or project features won't connect. See [Development setup](#development-setup).
 
 ---
 
-## ✨ Current capabilities
+## Current capabilities
 
-| | Feature | Status |
-| :-: | --- | --- |
-| 🔐 | **Sign up**: username, email, and password, with the same username rules as the website | ✅ Working |
-| 🔑 | **Log in** with email and password | ✅ Working |
-| ✉️ | **Forgot password**: sends a reset link by email | ✅ Working |
-| 🚪 | **Log out**: ends both the Supabase and backend sessions | ✅ Working |
-| 📁 | **Create a project** with a name, optional description, and first commit message; the backend creates its `main` branch | ✅ Working |
-| 🏠 | **Home screen**: shows the project, the current branch, and the latest commit (hash, message, date, author) from the backend | ✅ Working |
-| ↻ | **Refresh** the current commit | ✅ Working |
-| 🏷️ | **Score metadata** view: project, branch, commit, and message | ✅ Working |
-| 💾 | **Commit changes**: screen and message box are built; sending the score isn't wired up yet | 🚧 UI only |
-| 🕓 | **Switch to an older commit**: history screen with sample data | 🚧 UI only |
-| ⑂ | **Switch branch**: branch list with sample data | 🚧 UI only |
-| 🔒 | **Limited-access branches**: "request commit hashes" flow with sample data | 🚧 UI only |
+| Feature | Status |
+| --- | --- |
+| **Sign up**: username, email, and password, with the same username rules as the website | Working |
+| **Log in** with email and password | Working |
+| **Forgot password**: sends a reset link by email | Working |
+| **Log out**: ends both the Supabase and backend sessions | Working |
+| **Create a project** with a name, optional description, and first commit message; the backend creates its `main` branch | Working |
+| **Home screen**: shows the project, the current branch, and the latest commit (hash, message, date, author) from the backend | Working |
+| **Refresh** the current commit | Working |
+| **Score metadata** view: project, branch, commit, and message | Working |
+| **Commit changes**: screen and message box are built; sending the score isn't wired up yet | UI only |
+| **Switch to an older commit**: history screen with sample data | UI only |
+| **Switch branch**: branch list with sample data | UI only |
+| **Limited-access branches**: "request commit hashes" flow with sample data | UI only |
 
 ### Screen flow
 
@@ -152,7 +152,7 @@ flowchart LR
 
 ---
 
-## 🗺️ Roadmap
+## Roadmap
 
 Planned work, following the team's plugin API contract:
 
@@ -167,7 +167,7 @@ Planned work, following the team's plugin API contract:
 
 ---
 
-## 🛠️ Development setup
+## Development setup
 
 The whole plugin is one file, **`ScoreControlPlugin.qml`**. Its settings sit at the top:
 
@@ -178,13 +178,10 @@ The whole plugin is one file, **`ScoreControlPlugin.qml`**. Its settings sit at 
 | `apiBase` | Base URL of the ScoreControl backend (default `http://localhost:3000/api`) |
 | `testOrigin` | **Temporary**: an `Origin` header so the backend accepts plugin requests during local testing. Remove it once plugin token logins land. |
 
-> [!CAUTION]
-> Anyone who installs the plugin can read this file. Only the project URL and the **publishable** key belong here. Never add the Supabase secret key or a database connection string.
-
 **To test locally:**
 
 1. Start the ScoreControl backend so it's listening on `localhost:3000`.
-2. Install the plugin as described [above](#-installing-the-plugin) (a symlink makes this painless).
+2. Install the plugin as described [above](#installing-the-plugin) (a symlink makes this painless).
 3. Restart MuseScore, open a score, and run the plugin.
 
 **Project layout:**
@@ -197,7 +194,7 @@ musescore-plugin/
 
 ---
 
-## 🩺 Troubleshooting
+## Troubleshooting
 
 <details>
 <summary><b>The plugin doesn't appear in Home → Plugins</b></summary>
@@ -248,6 +245,6 @@ Delete the previous `.qml` file from the plugins folder before adding the new on
 
 <div align="center">
 
-Made with ♪ by the **ScoreControl** team
+Made by the **ScoreControl** team
 
 </div>
