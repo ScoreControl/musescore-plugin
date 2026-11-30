@@ -72,27 +72,6 @@ Create a folder named `ScoreControl` inside your plugins folder and put `ScoreCo
 
 You can check or change this location in **Preferences → General → Folders → Plugins**.
 
-<details>
-<summary><b>Tip for developers: symlink instead of copying</b></summary>
-
-<br>
-
-Link the folder to your clone so MuseScore always loads your latest edits:
-
-```bash
-# macOS / Linux
-ln -s "$(pwd)" ~/Documents/MuseScore4/Plugins/ScoreControl
-```
-
-```powershell
-# Windows (PowerShell, run as administrator)
-New-Item -ItemType SymbolicLink -Path "$HOME\Documents\MuseScore4\Plugins\ScoreControl" -Target (Get-Location)
-```
-
-Restart MuseScore after editing the `.qml` file to pick up changes.
-
-</details>
-
 ### 3. Enable it
 
 1. Open (or restart) MuseScore Studio.
