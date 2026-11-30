@@ -49,6 +49,13 @@ MuseScore {
     property string firstCommitMessage: ""
 
     // ------------------------------------------------------------------
+    // DASHBOARD (all of the user's projects, newest first)
+    // ------------------------------------------------------------------
+    property var userProjects: []
+    property bool projectsLoading: false
+    property string projectsError: ""
+
+    // ------------------------------------------------------------------
     // CURRENT COMMIT (head of currentBranch, loaded from the backend)
     // ------------------------------------------------------------------
     property bool commitLoading: false
@@ -66,6 +73,8 @@ MuseScore {
     property bool authBusy: false
     property string authError: ""
     property string authInfo: ""
+    // Shown on the login button while we connect and load projects after sign-in.
+    property string authStage: ""
     property string accessToken: ""
     property string refreshToken: ""
     property string userEmail: ""
@@ -155,12 +164,87 @@ MuseScore {
             })
     }
 
-    function connectBackend(email, password) {
+    // Called after Supabase sign-in succeeds. Connects to our backend, loads
+    // the user's projects, then routes:
+    //   has projects -> dashboard (all projects, newest first)
+    //   no projects  -> create project
+    //   server error -> dashboard, which shows the error and a Retry button
+    // authBusy stays on until routing is done, so the login button shows progress.
+    function routeAfterSignIn(email, password) {
         projectError = ""
+        projectsError = ""
+        authBusy = true
+        authStage = "Connecting..."
         backendLogIn(email, password, function(ok, message) {
-            if (!ok)
-                projectError = "Signed in, but couldn't connect to the ScoreControl server: " + message
+            if (!ok) {
+                authBusy = false
+                authStage = ""
+                userProjects = []
+                projectsError = "Signed in, but couldn't connect to the ScoreControl server: " + message
+                currentScreen = "dashboard"
+                return
+            }
+            authStage = "Loading your projects..."
+            loadProjects(function(loaded) {
+                authBusy = false
+                authStage = ""
+                if (loaded && userProjects.length === 0)
+                    currentScreen = "createProject"
+                else
+                    currentScreen = "dashboard"
+            })
         })
+    }
+
+    // createdAt per the API contract; created_at in case the route returns raw rows.
+    function projectCreatedAt(p) {
+        var iso = p.createdAt || p.created_at || ""
+        var t = iso ? new Date(iso).getTime() : NaN
+        return isNaN(t) ? 0 : t
+    }
+
+    // Newest first. Projects without a usable date go last.
+    function sortProjectsNewestFirst(list) {
+        var copy = list.slice()
+        copy.sort(function(a, b) { return projectCreatedAt(b) - projectCreatedAt(a) })
+        return copy
+    }
+
+    // GET /api/projects -> { data: { projects: [...] } }
+    // callback(loaded): loaded is false when the request failed.
+    function loadProjects(callback) {
+        if (!backendLoggedIn) {
+            projectsError = "Not connected to the ScoreControl server. Log out and log in again."
+            if (callback) callback(false)
+            return
+        }
+        projectsLoading = true
+        projectsError = ""
+        apiRequest("GET", "/projects", null, function(status, body) {
+            projectsLoading = false
+            if (status !== 200) {
+                if (status === 401)
+                    backendLoggedIn = false
+                projectsError = apiErrorText(status, body)
+                if (callback) callback(false)
+                return
+            }
+            var data = body.data || {}
+            var list = data.projects || data
+            userProjects = sortProjectsNewestFirst(Array.isArray(list) ? list : [])
+            if (callback) callback(true)
+        })
+    }
+
+    // Dashboard -> Home for the chosen project.
+    function openProject(p) {
+        currentProjectId = p.id || ""
+        currentProjectName = p.name || ""
+        currentProjectSlug = p.slug || ""
+        currentBranch = p.defaultBranch || (p.head && p.head.name) || "main"
+        firstCommitMessage = ""
+        clearCommit()
+        currentScreen = "home"   // the Home screen loads the commit when it opens
     }
 
     // POST /api/projects creates the project and its empty main branch.
@@ -196,7 +280,8 @@ MuseScore {
             currentBranch = (data.branch && data.branch.name) ? data.branch.name
                           : (p.defaultBranch || "main")
             // Save the commit message for the project's first commit.
-            firstCommitMessage = commitMessageField.text.trim()
+                        firstCommitMessage = commitMessageField.text.trim()
+            resetCreateProjectForm()
             clearCommit()
             currentScreen = "home"   // the Home screen loads the commit when it opens
         })
@@ -293,6 +378,14 @@ MuseScore {
         signupConfirmField.text = ""
     }
 
+        // Puts the Create Project form back to its defaults.
+    function resetCreateProjectForm() {
+        projectNameField.text = "My First Score"
+        projectDescriptionField.text = ""
+        commitMessageField.text = "Initial commit from MuseScore"
+        projectError = ""
+    }
+
     // Mirrors scorecontrol_auth.normalize_username and the website's usernameSchema.
     // The database is still the final authority; this only gives faster feedback.
     property var reservedUsernames: ["admin", "api", "auth", "login", "logout",
@@ -354,8 +447,7 @@ MuseScore {
                 if (body.access_token) {
                     // Email confirmation is OFF: Supabase signed us in directly.
                     startSession(body)
-                    connectBackend(email, password)
-                    currentScreen = "createProject"
+                    routeAfterSignIn(email, password)
                 } else {
                     // Email confirmation is ON: no session until the link is clicked.
                     authInfo = "Account created. Check your email to confirm it, then log in."
@@ -382,10 +474,7 @@ MuseScore {
                 }
                 clearForms()
                 startSession(body)
-                connectBackend(email, password)
-                // Same destination as the original mockup; real routing
-                // (project exists or not) comes later.
-                currentScreen = "createProject"
+                routeAfterSignIn(email, password)
             })
     }
 
@@ -419,12 +508,18 @@ MuseScore {
             apiRequest("POST", "/auth/logout", {}, function(status, body) {})
         backendLoggedIn = false
         projectError = ""
+        userProjects = []
+        projectsError = ""
+        projectsLoading = false
+        authStage = ""
         currentProjectId = ""
         currentProjectName = ""
         currentProjectSlug = ""
         currentBranch = "main"
-        firstCommitMessage = ""
+                firstCommitMessage = ""
         clearCommit()
+        clearForms()
+        resetCreateProjectForm()
         currentScreen = "login"
         if (token !== "")
             authRequest("/auth/v1/logout", {}, token, function(status, body) {})
@@ -559,7 +654,7 @@ MuseScore {
                 }
 
                 Button {
-                    text: authBusy ? "Logging in..." : "Log in"
+                    text: authBusy ? (authStage !== "" ? authStage : "Logging in...") : "Log in"
 
                     width: parent.width
                     height: 45
@@ -671,7 +766,7 @@ MuseScore {
                 }
 
                 Button {
-                    text: authBusy ? "Creating account..." : "Create account"
+                    text: authBusy ? (authStage !== "" ? authStage : "Creating account...") : "Create account"
 
                     width: parent.width
                     height: 45
@@ -706,6 +801,237 @@ MuseScore {
                 }
             }
 
+            // DASHBOARD SCREEN: every project the user owns or belongs to,
+            // newest first. Click one to open it on the Home screen.
+            ColumnLayout {
+                visible: currentScreen === "dashboard"
+
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 10
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Your Projects"
+                        font.pixelSize: 22
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    Text {
+                        text: projectsLoading ? "Loading..." : "↻ Refresh"
+                        color: "#0969da"
+                        font.pixelSize: 11
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: !projectsLoading
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: loadProjects()
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: userProjects.length === 1 ? "1 project, newest first"
+                          : userProjects.length + " projects, newest first"
+                    visible: userProjects.length > 0
+                    color: "#57606a"
+                    font.pixelSize: 12
+                }
+
+                // Error + retry
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: projectsError !== ""
+                    implicitHeight: dashboardErrorCol.implicitHeight + 24
+                    color: "#ffebe9"
+                    border.color: "#ff8182"
+                    radius: 6
+
+                    Column {
+                        id: dashboardErrorCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 12
+                        spacing: 6
+
+                        Text {
+                            text: projectsError
+                            color: "#cf222e"
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
+
+                        Text {
+                            text: "Retry"
+                            color: "#0969da"
+                            font.pixelSize: 12
+                            font.bold: true
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: !projectsLoading
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (backendLoggedIn)
+                                        loadProjects()
+                                    else
+                                        logOut()   // can't reconnect without the password
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Empty state (e.g. the last project was deleted on the website)
+                Text {
+                    Layout.fillWidth: true
+                    visible: !projectsLoading && projectsError === "" && userProjects.length === 0
+                    text: "You don't have any projects yet."
+                    color: "#57606a"
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                }
+
+                ListView {
+                    id: projectList
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 8
+                    model: userProjects
+                    ScrollBar.vertical: ScrollBar {}
+
+                    delegate: Rectangle {
+                        width: projectList.width
+                        height: projectCard.implicitHeight + 24
+                        radius: 7
+                        color: projectCardArea.containsMouse ? "#f6f8fa" : "white"
+                        border.color: modelData.id === currentProjectId ? "#0969da" : "#d0d7de"
+                        border.width: modelData.id === currentProjectId ? 2 : 1
+
+                        Column {
+                            id: projectCard
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 5
+
+                            Row {
+                                width: parent.width
+                                spacing: 8
+
+                                Text {
+                                    id: projectCardName
+                                    text: modelData.name || "(untitled)"
+                                    font.pixelSize: 14
+                                    font.bold: true
+                                    color: "#0969da"
+                                    elide: Text.ElideRight
+                                    width: Math.min(implicitWidth,
+                                                    parent.width - roleBadge.width - parent.spacing)
+                                }
+
+                                Rectangle {
+                                    id: roleBadge
+                                    visible: !!modelData.role
+                                    anchors.verticalCenter: projectCardName.verticalCenter
+                                    width: roleText.implicitWidth + 12
+                                    height: roleText.implicitHeight + 4
+                                    radius: height / 2
+                                    color: "transparent"
+                                    border.color: "#d0d7de"
+
+                                    Text {
+                                        id: roleText
+                                        anchors.centerIn: parent
+                                        text: String(modelData.role || "").toLowerCase()
+                                        font.pixelSize: 10
+                                        color: "#57606a"
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: !!modelData.description
+                                text: modelData.description || ""
+                                color: "#57606a"
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+
+                            Text {
+                                text: {
+                                    var h = modelData.head
+                                    var branch = (h && h.name) || modelData.defaultBranch || "main"
+                                    if (h && h.headMessage)
+                                        return "⑂ " + branch + "  ·  " + h.headMessage
+                                    if (h)
+                                        return "⑂ " + branch + "  ·  no commits yet"
+                                    return "⑂ " + branch
+                                }
+                                color: "#57606a"
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+
+                            Text {
+                                visible: projectCreatedAt(modelData) > 0
+                                text: "Created " + formatDate(modelData.createdAt || modelData.created_at)
+                                color: "#8c959f"
+                                font.pixelSize: 10
+                            }
+                        }
+
+                        MouseArea {
+                            id: projectCardArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: openProject(modelData)
+                        }
+                    }
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 43
+                    text: "+  New Project"
+                    onClicked: {
+                        projectError = ""
+                        currentScreen = "createProject"
+                    }
+                }
+
+                Button {
+                    id: dashboardLogOutButton
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    text: "Log out" + (userEmail !== "" ? " (" + userEmail + ")" : "")
+                    flat: true
+
+                    contentItem: Text {
+                        text: dashboardLogOutButton.text
+                        font: dashboardLogOutButton.font
+                        color: dashboardLogOutButton.hovered ? "#0550ae" : "#0969da"
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    onClicked: logOut()
+                }
+            }
+
             // CREATE PROJECT SCREEN
             Column {
                 visible: currentScreen === "createProject"
@@ -714,10 +1040,13 @@ MuseScore {
                 anchors.margins: 25
                 spacing: 15
 
+                // With projects: back to the dashboard. Without any: there's
+                // nothing to go back to, so offer to log out instead.
                 Button {
                     id: createProjectBackButton
-                    text: "‹  Back"
+                    text: userProjects.length > 0 ? "‹  Back to projects" : "‹  Log out"
                     flat: true
+                    enabled: !projectBusy
 
                     contentItem: Text {
                         text: createProjectBackButton.text
@@ -728,7 +1057,11 @@ MuseScore {
                     }
 
                     onClicked: {
-                        currentScreen = "login"
+                        projectError = ""
+                        if (userProjects.length > 0)
+                            currentScreen = "dashboard"
+                        else
+                            logOut()
                     }
                 }
 
@@ -740,8 +1073,10 @@ MuseScore {
                 }
 
                 Text {
-                    text: "You don't have a project yet.\n"
-                          + "Would you like to create one for this score?"
+                    text: userProjects.length > 0
+                          ? "Start a new project for this score."
+                          : "You don't have a project yet.\n"
+                            + "Would you like to create one for this score?"
                     color: "#57606a"
                     font.pixelSize: 13
                 }
@@ -848,6 +1183,22 @@ MuseScore {
                 anchors.fill: parent
                 anchors.margins: 20
                 spacing: 12
+
+                Text {
+                    text: "‹  All projects"
+                    color: allProjectsArea.containsMouse ? "#0550ae" : "#0969da"
+                    font.pixelSize: 12
+                    MouseArea {
+                        id: allProjectsArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            loadProjects()   // picks up projects created since the last load
+                            currentScreen = "dashboard"
+                        }
+                    }
+                }
 
                 Text {
                     text: currentProjectName !== "" ? currentProjectName : "My First Score"
