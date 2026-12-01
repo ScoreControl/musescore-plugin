@@ -25,19 +25,20 @@ Commit versions of your score, browse its history, and work on branches without 
 
 ScoreControl brings Git-style version control to music notation. This repository holds the **MuseScore plugin**: the panel inside MuseScore where you sign in, create a project for your score, and (soon) commit, pull, and switch branches.
 
-The plugin is the client half of ScoreControl. It talks to the ScoreControl backend over its `/api` routes and to Supabase for authentication. It never writes to the database directly.
+The plugin is the client half of ScoreControl. Password login authenticates with Supabase first, then establishes a ScoreControl API session. Signup, password recovery, and project operations use the backend's `/api` routes. The plugin never writes to the database directly.
 
 ```
 ┌──────────────────────┐        HTTPS / JSON        ┌──────────────────────┐
-│   MuseScore Studio   │  ───────────────────────▶  │  ScoreControl API    │
-│  ┌────────────────┐  │                            │  (/api/projects ...) │
-│  │ ScoreControl   │  │  ◀───────────────────────  └──────────┬───────────┘
-│  │ plugin (QML)   │  │                                       │
-│  └───────┬────────┘  │                                       ▼
-└──────────┼───────────┘                            ┌──────────────────────┐
-           └──────────── sign up / log in ────────▶ │  Supabase (Auth, DB, │
-                                                    │  Storage)            │
-                                                    └──────────────────────┘
+│   MuseScore Studio   │  ◀───────────────────────▶ │  ScoreControl API    │
+│  ┌────────────────┐  │                            │  (/api/auth,         │
+│  │ ScoreControl   │  │                            │   /api/projects ...) │
+│  │ plugin (QML)   │  │                            └──────────┬───────────┘
+│  └────────────────┘  │                                       │
+└──────────────────────┘                                       ▼
+                                                   ┌──────────────────────┐
+                                                   │  Supabase (Auth, DB, │
+                                                   │  Storage)            │
+                                                   └──────────────────────┘
 ```
 
 ---
@@ -95,13 +96,14 @@ To give it a keyboard shortcut, select it in **Home → Plugins** and choose **E
 | Feature | Status |
 | --- | --- |
 | **Sign up**: username, email, and password, with the same username rules as the website | Working |
-| **Log in** with email and password | Working |
+| **Log in** with email and password (Supabase, then ScoreControl API session) | Working |
 | **Forgot password**: sends a reset link by email | Working |
-| **Log out**: ends both the Supabase and backend sessions | Working |
-| **Create a project** with a name, optional description, and first commit message; the backend creates its `main` branch | Working |
+| **Log out**: ends the ScoreControl API and Supabase Auth sessions | Working |
+| **Create a project** with a name, optional slug, and description; the backend creates an empty `main` branch | Working |
 | **Home screen**: shows the project, the current branch, and the latest commit (hash, message, date, author) from the backend | Working |
 | **Refresh** the current commit | Working |
 | **Score metadata** view: project, branch, commit, and message | Working |
+| **Project members**: list members, add users by username, change roles, remove members, or leave a project | Working |
 | **Commit changes**: screen and message box are built; sending the score isn't wired up yet | UI only |
 | **Switch to an older commit**: history screen with sample data | UI only |
 | **Switch branch**: branch list with sample data | UI only |
@@ -125,8 +127,9 @@ flowchart LR
 
 ### Things to know
 
-- **Sessions live in memory.** Closing the plugin logs you out.
+- **Sessions are not persisted by the plugin.** Supabase tokens remain in memory for password login, and project requests use the backend's HttpOnly session cookie.
 - **Password accounts only.** Accounts created with Google sign-in have no password, so they can't log in to the plugin yet.
+- **Project creation starts with an empty branch.** The first-commit message is kept in the plugin until score commits are implemented.
 - **Error messages are friendly.** Backend errors such as an expired session, an unreachable server, or a validation failure are turned into readable messages in the panel.
 
 ---
@@ -152,10 +155,10 @@ The whole plugin is one file, **`ScoreControlPlugin.qml`**. Its settings sit at 
 
 | Property | What it is |
 | --- | --- |
-| `supabaseUrl` | The Supabase project URL |
+| `supabaseUrl` | The Supabase project URL used for password login |
 | `supabaseKey` | The Supabase **publishable** key |
 | `apiBase` | Base URL of the ScoreControl backend (default `http://localhost:3000/api`) |
-| `testOrigin` | **Temporary**: an `Origin` header so the backend accepts plugin requests during local testing. Remove it once plugin token logins land. |
+| `apiOrigin` | The `Origin` header sent with requests; configure it to an origin allowed by the backend. |
 
 **To test locally:**
 
@@ -194,20 +197,20 @@ The plugin can't reach `apiBase`. Start the backend on `localhost:3000`, or poin
 </details>
 
 <details>
-<summary><b>"Signed in, but couldn't connect to the ScoreControl server"</b></summary>
+<summary><b>The backend rejects login, signup, or project requests</b></summary>
 
 <br>
 
-Supabase login worked but the backend login didn't. Usually the backend isn't running, or it's rejecting the request's origin. Check the backend terminal for the error.
+Check that the backend is running, that `apiBase` points to it, and that `apiOrigin` matches an origin allowed by the backend. Password login authenticates with Supabase before the plugin opens its ScoreControl API session.
 
 </details>
 
 <details>
-<summary><b>"Could not create the account. That username may already be taken."</b></summary>
+<summary><b>Signup reports a username or account error</b></summary>
 
 <br>
 
-Supabase reports sign-up problems as a generic error. Since the username format was already checked, the name is most likely taken. Try another.
+Signup errors are returned by the ScoreControl API. Check the displayed validation message; if the username is already taken, choose another.
 
 </details>
 

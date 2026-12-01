@@ -14,25 +14,19 @@ MuseScore {
 
     property string currentScreen: "login"
 
-    // ------------------------------------------------------------------
-    // SUPABASE CONFIG
-    // Only the project URL and the PUBLISHABLE key belong here.
-    // NEVER put the secret key, database URL or direct URL in this file:
-    // anyone who installs the plugin can read it.
-    // ------------------------------------------------------------------
+    // Supabase password login uses the public project URL and publishable key.
+    // Never put a secret/service-role key or database URL in this plugin.
     property string supabaseUrl: "https://hlvcdocdmfpdpoigjetx.supabase.co"
     property string supabaseKey: "sb_publishable_xBs_9larGHI3HrkvuRS_Jg_25kMH8M2"
 
     // ------------------------------------------------------------------
     // SCORECONTROL BACKEND
-    // Projects are created through our backend's /api routes, which write
-    // to Supabase for us. The plugin never writes to the database directly.
+    // Project operations go through the backend. Password login uses Supabase
+    // Auth directly; the plugin never writes to the database.
     // ------------------------------------------------------------------
     property string apiBase: "http://localhost:3000/api"
-    // TEMPORARY, local testing only: the backend only accepts requests from the
-    // website's own origin and doesn't support plugin (token) logins yet.
-    // Remove this once the backend supports "client": "plugin" logins.
-    property string testOrigin: "http://localhost:3000"
+    // The backend checks the Origin on state-changing requests.
+    property string apiOrigin: "http://localhost:3000"
 
     // ------------------------------------------------------------------
     // PROJECT STATE
@@ -43,6 +37,7 @@ MuseScore {
     property string currentProjectId: ""
     property string currentProjectName: ""
     property string currentProjectSlug: ""
+    property string currentProjectRole: ""
     property string currentBranch: "main"
     // Message typed on Create Project. Kept until the first commit is made,
     // then sent as that commit's "message" (see buildCommitMetadata).
@@ -67,20 +62,26 @@ MuseScore {
     property string commitDate: ""
     property string commitAuthor: ""
 
+    // PROJECT MEMBERS
+    property var projectMembers: []
+    property bool membersLoading: false
+    property bool membersBusy: false
+    property string membersError: ""
+    property string membersInfo: ""
+
     // ------------------------------------------------------------------
-    // AUTH STATE (kept in memory only; lost when the plugin closes)
+    // Identity and Supabase tokens are kept in memory; project requests use the API cookie.
     // ------------------------------------------------------------------
     property bool authBusy: false
     property string authError: ""
     property string authInfo: ""
-    // Shown on the login button while we connect and load projects after sign-in.
+    // Shown on the login button while checking the session and loading projects.
     property string authStage: ""
     property string accessToken: ""
     property string refreshToken: ""
     property string userEmail: ""
+    property string currentUserId: ""
 
-    // Generic POST to the Supabase Auth REST API.
-    // callback(httpStatus, parsedJsonBody). httpStatus 0 = network failure.
     function authRequest(path, payload, token, callback) {
         var xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function() {
@@ -90,7 +91,7 @@ MuseScore {
             try {
                 body = JSON.parse(xhr.responseText)
             } catch (e) {
-                // empty or non-JSON body (e.g. 204 on logout)
+                // empty or non-JSON body
             }
             callback(xhr.status, body)
         }
@@ -102,7 +103,6 @@ MuseScore {
         xhr.send(JSON.stringify(payload))
     }
 
-    // Supabase returns errors under different keys depending on the endpoint.
     function errorText(status, body) {
         if (status === 0)
             return "Could not reach the server. Check your connection and the Supabase URL."
@@ -113,8 +113,8 @@ MuseScore {
         return "Something went wrong (HTTP " + status + ")."
     }
 
-    // Request to our backend. Sends JSON, keeps the backend's login cookie
-    // (MuseScore holds it between requests). callback(httpStatus, parsedJsonBody).
+    // Request to our backend. Its HttpOnly session cookie is sent with later
+    // requests. callback(httpStatus, parsedJsonBody).
     function apiRequest(method, path, payload, callback) {
         var xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function() {
@@ -131,8 +131,8 @@ MuseScore {
         xhr.open(method, apiBase + path)
         xhr.setRequestHeader("Content-Type", "application/json")
         xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
-        if (testOrigin !== "")
-            xhr.setRequestHeader("Origin", testOrigin)
+        if (apiOrigin !== "")
+            xhr.setRequestHeader("Origin", apiOrigin)
         xhr.send(payload ? JSON.stringify(payload) : null)
     }
 
@@ -154,22 +154,57 @@ MuseScore {
         return "Something went wrong (HTTP " + status + ")."
     }
 
-    // Logs in to our backend with the same email and password, so later
-    // /api requests are signed in. callback(ok, errorMessage)
-    function backendLogIn(email, password, callback) {
-        apiRequest("POST", "/auth/login", { identifier: email, password: password },
-            function(status, body) {
-                backendLoggedIn = (status === 200)
-                callback(backendLoggedIn, backendLoggedIn ? "" : apiErrorText(status, body))
-            })
-    }
-
-    // Called after Supabase sign-in succeeds. Connects to our backend, loads
-    // the user's projects, then routes:
+    // Called after a successful ScoreControl API signup. Confirm the cookie
+    // session with /auth/me before loading projects and routing:
     //   has projects -> dashboard (all projects, newest first)
     //   no projects  -> create project
     //   server error -> dashboard, which shows the error and a Retry button
     // authBusy stays on until routing is done, so the login button shows progress.
+    function routeAfterApiSignUp(fallbackIdentity) {
+        backendLoggedIn = true
+        userEmail = fallbackIdentity
+        currentUserId = ""
+        projectError = ""
+        projectsError = ""
+        authBusy = true
+        authStage = "Checking your account..."
+        apiRequest("GET", "/auth/me", null, function(status, body) {
+            if (status !== 200) {
+                backendLoggedIn = false
+                authBusy = false
+                authStage = ""
+                authError = "Signed in, but couldn't verify your ScoreControl session: "
+                            + apiErrorText(status, body)
+                currentScreen = "login"
+                return
+            }
+            var data = body.data || {}
+            var user = data.user || data
+            userEmail = user.email || user.username || fallbackIdentity
+            currentUserId = user.id || user.userId || data.userId || ""
+            authStage = "Loading your projects..."
+            loadProjects(function(loaded) {
+                authBusy = false
+                authStage = ""
+                if (loaded && userProjects.length === 0)
+                    currentScreen = "createProject"
+                else
+                    currentScreen = "dashboard"
+            })
+        })
+    }
+
+    function backendLogIn(email, password, callback) {
+        apiRequest("POST", "/auth/login", { identifier: email, password: password },
+            function(status, body) {
+                backendLoggedIn = (status === 200)
+                callback(backendLoggedIn,
+                         backendLoggedIn ? "" : apiErrorText(status, body))
+            })
+    }
+
+    // Keep password login in the same order as main: Supabase first, then the
+    // ScoreControl cookie session, then the project list.
     function routeAfterSignIn(email, password) {
         projectError = ""
         projectsError = ""
@@ -180,7 +215,8 @@ MuseScore {
                 authBusy = false
                 authStage = ""
                 userProjects = []
-                projectsError = "Signed in, but couldn't connect to the ScoreControl server: " + message
+                projectsError = "Signed in, but couldn't connect to the ScoreControl server: "
+                                 + message
                 currentScreen = "dashboard"
                 return
             }
@@ -241,6 +277,7 @@ MuseScore {
         currentProjectId = p.id || ""
         currentProjectName = p.name || ""
         currentProjectSlug = p.slug || ""
+        currentProjectRole = String(p.role || p.memberRole || "").toUpperCase()
         currentBranch = p.defaultBranch || (p.head && p.head.name) || "main"
         firstCommitMessage = ""
         clearCommit()
@@ -248,10 +285,11 @@ MuseScore {
     }
 
     // POST /api/projects creates the project and its empty main branch.
-    function createProject(name, description) {
+    function createProject(name, description, slug) {
         projectError = ""
         name = name.trim()
         description = (description || "").trim()
+        slug = (slug || "").trim()
         if (name === "") {
             projectError = "Enter a project name."
             return
@@ -264,6 +302,8 @@ MuseScore {
         var payload = { name: name }
         if (description !== "")
             payload.description = description   // optional; saved to projects.description
+        if (slug !== "")
+            payload.slug = slug
         apiRequest("POST", "/projects", payload, function(status, body) {
             projectBusy = false
             if (status !== 201 && status !== 200) {
@@ -277,13 +317,167 @@ MuseScore {
             currentProjectId = p.id || ""
             currentProjectName = p.name || name
             currentProjectSlug = p.slug || ""
+            currentProjectRole = "OWNER"
             currentBranch = (data.branch && data.branch.name) ? data.branch.name
                           : (p.defaultBranch || "main")
             // Save the commit message for the project's first commit.
-                        firstCommitMessage = commitMessageField.text.trim()
+            firstCommitMessage = commitMessageField.text.trim()
             resetCreateProjectForm()
             clearCommit()
             currentScreen = "home"   // the Home screen loads the commit when it opens
+        })
+    }
+
+    function projectMemberRole(member) {
+        return String(member.role || "").toUpperCase()
+    }
+
+    function projectMemberUserId(member) {
+        var user = member.user || {}
+        return String(member.userId || member.user_id || user.id || member.id || "")
+    }
+
+    function projectMemberName(member) {
+        var user = member.user || {}
+        return member.username || user.username || member.email || user.email
+                || ("User " + projectMemberUserId(member).substring(0, 8))
+    }
+
+    function canManageProjectMembers() {
+        return currentProjectRole === "OWNER" || currentProjectRole === "ADMIN"
+    }
+
+    function canEditProjectMember(member) {
+        var role = projectMemberRole(member)
+        if (!canManageProjectMembers() || role === "OWNER")
+            return false
+        return currentProjectRole === "OWNER" || role !== "ADMIN"
+    }
+
+    function canRemoveProjectMember(member) {
+        var role = projectMemberRole(member)
+        if (role === "OWNER")
+            return false
+        var isSelf = currentUserId !== "" && projectMemberUserId(member) === currentUserId
+        if (isSelf)
+            return true
+        if (!canManageProjectMembers())
+            return false
+        return currentProjectRole === "OWNER" || role !== "ADMIN"
+    }
+
+    // GET /api/projects/:id/members. The API remains authoritative for access.
+    function loadProjectMembers() {
+        if (currentProjectId === "" || !backendLoggedIn) {
+            membersError = "Not connected to the ScoreControl server. Log out and log in again."
+            return
+        }
+        membersLoading = true
+        membersError = ""
+        projectMembers = []
+        apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId) + "/members",
+                   null, function(status, body) {
+            membersLoading = false
+            if (status !== 200) {
+                if (status === 401)
+                    backendLoggedIn = false
+                membersError = apiErrorText(status, body)
+                return
+            }
+            var data = body.data || {}
+            var list = Array.isArray(data) ? data : data.members
+            if (!Array.isArray(list)) {
+                membersError = "The server returned an unexpected member list."
+                return
+            }
+            projectMembers = list
+        })
+    }
+
+    // The API expects lowercase role values; the UI keeps uppercase labels.
+    function addProjectMember(username, role) {
+        username = (username || "").trim()
+        membersInfo = ""
+        if (username === "") {
+            membersError = "Enter the member's username."
+            return
+        }
+        if (!canManageProjectMembers()) {
+            membersError = "Only project owners and admins can add members."
+            return
+        }
+        membersBusy = true
+        membersError = ""
+        membersInfo = ""
+        apiRequest("POST", "/projects/" + encodeURIComponent(currentProjectId) + "/members",
+                   { username: username, role: role.toLowerCase() }, function(status, body) {
+            membersBusy = false
+            if (status !== 200 && status !== 201) {
+                if (status === 401)
+                    backendLoggedIn = false
+                membersError = apiErrorText(status, body)
+                return
+            }
+            memberUsernameField.text = ""
+            membersInfo = "Member added."
+            loadProjectMembers()
+        })
+    }
+
+    // PATCH /api/projects/:id/members/:userId.
+    function updateProjectMemberRole(member, role) {
+        var userId = projectMemberUserId(member)
+        membersInfo = ""
+        if (userId === "" || !canEditProjectMember(member)) {
+            membersError = "You don't have permission to change this member's role."
+            return
+        }
+        membersBusy = true
+        membersError = ""
+        membersInfo = ""
+        apiRequest("PATCH", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/members/" + encodeURIComponent(userId),
+                   { role: role.toLowerCase() }, function(status, body) {
+            membersBusy = false
+            if (status !== 200) {
+                if (status === 401)
+                    backendLoggedIn = false
+                membersError = apiErrorText(status, body)
+                return
+            }
+            membersInfo = "Member role updated."
+            loadProjectMembers()
+        })
+    }
+
+    // DELETE /api/projects/:id/members/:userId.
+    function removeProjectMember(member) {
+        var userId = projectMemberUserId(member)
+        membersInfo = ""
+        if (userId === "" || !canRemoveProjectMember(member)) {
+            membersError = "You don't have permission to remove this member."
+            return
+        }
+        var isSelf = currentUserId !== "" && userId === currentUserId
+        membersBusy = true
+        membersError = ""
+        membersInfo = ""
+        apiRequest("DELETE", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/members/" + encodeURIComponent(userId), null, function(status, body) {
+            membersBusy = false
+            if (status !== 200 && status !== 204) {
+                if (status === 401)
+                    backendLoggedIn = false
+                membersError = apiErrorText(status, body)
+                return
+            }
+            if (isSelf) {
+                currentScreen = "dashboard"
+                loadProjects()
+            } else {
+                membersInfo = "Member removed."
+                loadProjectMembers()
+            }
         })
     }
 
@@ -370,6 +564,7 @@ MuseScore {
         accessToken = body.access_token
         refreshToken = body.refresh_token
         userEmail = (body.user && body.user.email) ? body.user.email : ""
+        currentUserId = (body.user && body.user.id) ? body.user.id : ""
     }
 
     function clearForms() {
@@ -381,6 +576,7 @@ MuseScore {
         // Puts the Create Project form back to its defaults.
     function resetCreateProjectForm() {
         projectNameField.text = "My First Score"
+        projectSlugField.text = ""
         projectDescriptionField.text = ""
         commitMessageField.text = "Initial commit from MuseScore"
         projectError = ""
@@ -425,34 +621,22 @@ MuseScore {
             return
         }
         authBusy = true
-        // The database trigger reads the username from user metadata under
-        // the key "scorecontrol_username" and rejects sign-ups without it.
-        authRequest("/auth/v1/signup",
-            { email: email, password: password,
-              data: { scorecontrol_username: name } }, "",
+        apiRequest("POST", "/auth/signup",
+            { email: email, password: password, username: name },
             function(status, body) {
                 authBusy = false
-                if (status < 200 || status >= 300) {
-                    if (status === 500) {
-                        // Supabase hides errors raised inside the sign-up trigger
-                        // behind a generic 500. Since the format is already checked
-                        // above, a taken username is the most likely cause.
-                        authError = "Could not create the account. That username may already be taken."
-                    } else {
-                        authError = errorText(status, body)
-                    }
+                if (status === 202) {
+                    clearForms()
+                    authInfo = "Account created. Check your email to confirm it, then log in."
+                    currentScreen = "login"
+                    return
+                }
+                if (status !== 201) {
+                    authError = apiErrorText(status, body)
                     return
                 }
                 clearForms()
-                if (body.access_token) {
-                    // Email confirmation is OFF: Supabase signed us in directly.
-                    startSession(body)
-                    routeAfterSignIn(email, password)
-                } else {
-                    // Email confirmation is ON: no session until the link is clicked.
-                    authInfo = "Account created. Check your email to confirm it, then log in."
-                    currentScreen = "login"
-                }
+                routeAfterApiSignUp(email)
             })
     }
 
@@ -486,11 +670,11 @@ MuseScore {
             return
         }
         authBusy = true
-        authRequest("/auth/v1/recover", { email: email }, "",
+        apiRequest("POST", "/auth/forgot-password", { email: email },
             function(status, body) {
                 authBusy = false
                 if (status < 200 || status >= 300) {
-                    authError = errorText(status, body)
+                    authError = apiErrorText(status, body)
                     return
                 }
                 authInfo = "If an account exists for that email, a password reset link has been sent."
@@ -501,11 +685,16 @@ MuseScore {
         var token = accessToken
         accessToken = ""
         refreshToken = ""
+        if (backendLoggedIn) {
+            apiRequest("POST", "/auth/logout", {}, function(status, body) {
+                if (status < 200 || status >= 300)
+                    authInfo = "Signed out here, but the server could not end the session: "
+                               + apiErrorText(status, body)
+            })
+        }
         userEmail = ""
         authError = ""
         authInfo = ""
-        if (backendLoggedIn)
-            apiRequest("POST", "/auth/logout", {}, function(status, body) {})
         backendLoggedIn = false
         projectError = ""
         userProjects = []
@@ -515,8 +704,15 @@ MuseScore {
         currentProjectId = ""
         currentProjectName = ""
         currentProjectSlug = ""
+        currentProjectRole = ""
         currentBranch = "main"
-                firstCommitMessage = ""
+        firstCommitMessage = ""
+        currentUserId = ""
+        projectMembers = []
+        membersLoading = false
+        membersBusy = false
+        membersError = ""
+        membersInfo = ""
         clearCommit()
         clearForms()
         resetCreateProjectForm()
@@ -1033,144 +1229,164 @@ MuseScore {
             }
 
             // CREATE PROJECT SCREEN
-            Column {
+            ScrollView {
                 visible: currentScreen === "createProject"
-
                 anchors.fill: parent
-                anchors.margins: 25
-                spacing: 15
+                contentWidth: availableWidth
 
-                // With projects: back to the dashboard. Without any: there's
-                // nothing to go back to, so offer to log out instead.
-                Button {
-                    id: createProjectBackButton
-                    text: userProjects.length > 0 ? "‹  Back to projects" : "‹  Log out"
-                    flat: true
-                    enabled: !projectBusy
+                Column {
+                    x: 25
+                    y: 25
+                    width: parent.width - 50
+                    spacing: 12
 
-                    contentItem: Text {
-                        text: createProjectBackButton.text
-                        font: createProjectBackButton.font
-                        color: createProjectBackButton.hovered ? "#0550ae" : "#0969da"
+                    // With projects: back to the dashboard. Without any: there's
+                    // nothing to go back to, so offer to log out instead.
+                    Button {
+                        id: createProjectBackButton
+                        text: userProjects.length > 0 ? "‹  Back to projects" : "‹  Log out"
+                        flat: true
+                        enabled: !projectBusy
+
+                        contentItem: Text {
+                            text: createProjectBackButton.text
+                            font: createProjectBackButton.font
+                            color: createProjectBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: {
+                            projectError = ""
+                            if (userProjects.length > 0)
+                                currentScreen = "dashboard"
+                            else
+                                logOut()
+                        }
+                    }
+
+                    Text {
+                        text: "Create a New Project"
+                        font.pixelSize: 22
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    Text {
+                        text: userProjects.length > 0
+                              ? "Start a new project for this score."
+                              : "You don't have a project yet.\n"
+                                + "Would you like to create one for this score?"
+                        color: "#57606a"
+                        font.pixelSize: 13
+                    }
+
+                    Text {
+                        text: "Project name"
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    TextField {
+                        id: projectNameField
+
+                        width: parent.width
+                        height: 42
+
+                        text: "My First Score"
+                        placeholderText: "Project name"
+                        enabled: !projectBusy
+                        onAccepted: createProject(text, projectDescriptionField.text,
+                                                  projectSlugField.text)
+                    }
+
+                    Text {
+                        text: "Project slug (optional)"
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    TextField {
+                        id: projectSlugField
+
+                        width: parent.width
+                        height: 42
+
+                        placeholderText: "my-score"
+                        enabled: !projectBusy
+                    }
+
+                    Text {
+                        text: "Description (optional)"
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    TextField {
+                        id: projectDescriptionField
+
+                        width: parent.width
+                        height: 42
+
+                        placeholderText: "What is this score?"
+                        enabled: !projectBusy
+                        onAccepted: createProject(projectNameField.text, text,
+                                                  projectSlugField.text)
+                    }
+
+                    Text {
+                        text: "Commit message"
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    TextField {
+                        id: commitMessageField
+
+                        width: parent.width
+                        height: 42
+
+                        text: "Initial commit from MuseScore"
+                        placeholderText: "Commit message"
+                        enabled: !projectBusy
+                    }
+
+                    Text {
+                        text: "Saved for later; project creation starts with an empty main branch."
+                        color: "#57606a"
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Text {
+                        visible: projectError !== ""
+                        text: projectError
+                        color: "#cf222e"
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Button {
+                        text: projectBusy ? "Creating project..." : "Create Project"
+
+                        width: parent.width
+                        height: 45
+                        enabled: !projectBusy
+
+                        onClicked: createProject(projectNameField.text,
+                                                 projectDescriptionField.text,
+                                                 projectSlugField.text)
+                    }
+
+                    Text {
+                        text: "This creates the project with a main branch."
+                        color: "#57606a"
+                        font.pixelSize: 11
                         horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                        width: parent.width
                     }
-
-                    onClicked: {
-                        projectError = ""
-                        if (userProjects.length > 0)
-                            currentScreen = "dashboard"
-                        else
-                            logOut()
-                    }
-                }
-
-                Text {
-                    text: "Create a New Project"
-                    font.pixelSize: 22
-                    font.bold: true
-                    color: "#24292f"
-                }
-
-                Text {
-                    text: userProjects.length > 0
-                          ? "Start a new project for this score."
-                          : "You don't have a project yet.\n"
-                            + "Would you like to create one for this score?"
-                    color: "#57606a"
-                    font.pixelSize: 13
-                }
-
-                Text {
-                    text: "Project name"
-                    font.bold: true
-                    color: "#24292f"
-                }
-
-                TextField {
-                    id: projectNameField
-
-                    width: parent.width
-                    height: 42
-
-                    text: "My First Score"
-                    placeholderText: "Project name"
-                    enabled: !projectBusy
-                    onAccepted: createProject(text, projectDescriptionField.text)
-                }
-
-                Text {
-                    text: "Description (optional)"
-                    font.bold: true
-                    color: "#24292f"
-                }
-
-                TextField {
-                    id: projectDescriptionField
-
-                    width: parent.width
-                    height: 42
-
-                    placeholderText: "What is this score?"
-                    enabled: !projectBusy
-                    onAccepted: createProject(projectNameField.text, text)
-                }
-
-                Text {
-                    text: "Commit message"
-                    font.bold: true
-                    color: "#24292f"
-                }
-
-                TextField {
-                    id: commitMessageField
-
-                    width: parent.width
-                    height: 42
-
-                    text: "Initial commit from MuseScore"
-                    placeholderText: "Commit message"
-                    enabled: !projectBusy
-                }
-
-                Text {
-                    text: "Used for your score's first commit."
-                    color: "#57606a"
-                    font.pixelSize: 11
-                }
-
-                Item {
-                    width: 1
-                    height: 5
-                }
-
-                Text {
-                    visible: projectError !== ""
-                    text: projectError
-                    color: "#cf222e"
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                Button {
-                    text: projectBusy ? "Creating project..." : "Create Project"
-
-                    width: parent.width
-                    height: 45
-                    enabled: !projectBusy
-
-                    onClicked: createProject(projectNameField.text, projectDescriptionField.text)
-                }
-
-                Text {
-                    text: "This creates the project with a main branch.\n"
-                          + "Your commit message is kept for the first commit."
-
-                    color: "#57606a"
-                    font.pixelSize: 11
-                    horizontalAlignment: Text.AlignHCenter
-                    width: parent.width
                 }
             }
 
@@ -1352,14 +1568,28 @@ MuseScore {
                     }
                 }
 
-                Button {
-                    text: "View Score Metadata"
-
+                Row {
                     width: parent.width
                     height: 40
+                    spacing: 8
 
-                    onClicked: {
-                        currentScreen = "metadata"
+                    Button {
+                        text: "Score Metadata"
+                        width: (parent.width - parent.spacing) / 2
+                        height: parent.height
+                        onClicked: currentScreen = "metadata"
+                    }
+
+                    Button {
+                        text: "Project Members"
+                        width: (parent.width - parent.spacing) / 2
+                        height: parent.height
+                        enabled: currentProjectId !== ""
+                        onClicked: {
+                            membersError = ""
+                            membersInfo = ""
+                            currentScreen = "members"
+                        }
                     }
                 }
 
@@ -1380,6 +1610,211 @@ MuseScore {
                     }
 
                     onClicked: logOut()
+                }
+            }
+
+            // PROJECT MEMBERS SCREEN
+            ColumnLayout {
+                visible: currentScreen === "members"
+                onVisibleChanged: if (visible) loadProjectMembers()
+
+                anchors.fill: parent
+                anchors.margins: 18
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Button {
+                        id: membersBackButton
+                        text: "‹  Back"
+                        flat: true
+
+                        contentItem: Text {
+                            text: membersBackButton.text
+                            font: membersBackButton.font
+                            color: membersBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: currentScreen = "home"
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Project Members"
+                        font.pixelSize: 20
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    Text {
+                        text: membersLoading ? "Loading..." : "↻"
+                        color: "#0969da"
+                        font.pixelSize: 16
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: !membersLoading && !membersBusy
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: loadProjectMembers()
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: currentProjectName + "  ·  " + currentProjectRole.toLowerCase()
+                    color: "#57606a"
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: membersError !== ""
+                    text: membersError
+                    color: "#cf222e"
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: membersInfo !== ""
+                    text: membersInfo
+                    color: "#1a7f37"
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: canManageProjectMembers()
+                    spacing: 6
+
+                    Text {
+                        text: "Add member"
+                        font.bold: true
+                        color: "#24292f"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        TextField {
+                            id: memberUsernameField
+                            Layout.fillWidth: true
+                            placeholderText: "Username"
+                            enabled: !membersBusy
+                            onAccepted: addProjectMember(text, addMemberRoleCombo.currentText)
+                        }
+
+                        ComboBox {
+                            id: addMemberRoleCombo
+                            Layout.preferredWidth: 105
+                            model: currentProjectRole === "OWNER"
+                                   ? ["ADMIN", "EDITOR", "VIEWER"]
+                                   : ["EDITOR", "VIEWER"]
+                            enabled: !membersBusy
+                        }
+
+                        Button {
+                            text: membersBusy ? "..." : "Add"
+                            enabled: !membersBusy
+                            onClicked: addProjectMember(memberUsernameField.text,
+                                                        addMemberRoleCombo.currentText)
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: !membersLoading && membersError === "" && projectMembers.length === 0
+                    text: "No members were returned for this project."
+                    color: "#57606a"
+                    font.pixelSize: 12
+                }
+
+                ListView {
+                    id: projectMembersList
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 7
+                    model: projectMembers
+                    visible: projectMembers.length > 0
+                    ScrollBar.vertical: ScrollBar {}
+
+                    delegate: Rectangle {
+                        width: projectMembersList.width
+                        height: memberCard.implicitHeight + 20
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 6
+
+                        Column {
+                            id: memberCard
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 6
+
+                            RowLayout {
+                                width: parent.width
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: projectMemberName(modelData)
+                                    font.bold: true
+                                    color: "#24292f"
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    text: projectMemberRole(modelData).toLowerCase()
+                                    color: "#57606a"
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            RowLayout {
+                                width: parent.width
+                                spacing: 6
+
+                                ComboBox {
+                                    id: memberRoleCombo
+                                    Layout.fillWidth: true
+                                    visible: canEditProjectMember(modelData)
+                                    model: currentProjectRole === "OWNER"
+                                           ? ["ADMIN", "EDITOR", "VIEWER"]
+                                           : ["EDITOR", "VIEWER"]
+                                    currentIndex: memberRoleCombo.model.indexOf(
+                                                      projectMemberRole(modelData))
+                                    enabled: !membersBusy
+                                }
+
+                                Button {
+                                    text: "Save role"
+                                    visible: canEditProjectMember(modelData)
+                                    enabled: !membersBusy
+                                             && memberRoleCombo.currentText !== projectMemberRole(modelData)
+                                    onClicked: updateProjectMemberRole(modelData,
+                                                                       memberRoleCombo.currentText)
+                                }
+
+                                Button {
+                                    text: projectMemberUserId(modelData) === currentUserId
+                                          ? "Leave" : "Remove"
+                                    visible: canRemoveProjectMember(modelData)
+                                    enabled: !membersBusy
+                                    onClicked: removeProjectMember(modelData)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
