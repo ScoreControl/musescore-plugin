@@ -394,7 +394,7 @@ MuseScore {
         })
     }
 
-    // POST /api/projects/:id/members. Roles are sent in the API's uppercase form.
+    // The API expects lowercase role values; the UI keeps uppercase labels.
     function addProjectMember(username, role) {
         username = (username || "").trim()
         membersInfo = ""
@@ -410,7 +410,7 @@ MuseScore {
         membersError = ""
         membersInfo = ""
         apiRequest("POST", "/projects/" + encodeURIComponent(currentProjectId) + "/members",
-                   { username: username, role: role.toUpperCase() }, function(status, body) {
+                   { username: username, role: role.toLowerCase() }, function(status, body) {
             membersBusy = false
             if (status !== 200 && status !== 201) {
                 if (status === 401)
@@ -437,7 +437,7 @@ MuseScore {
         membersInfo = ""
         apiRequest("PATCH", "/projects/" + encodeURIComponent(currentProjectId)
                    + "/members/" + encodeURIComponent(userId),
-                   { role: role.toUpperCase() }, function(status, body) {
+                   { role: role.toLowerCase() }, function(status, body) {
             membersBusy = false
             if (status !== 200) {
                 if (status === 401)
