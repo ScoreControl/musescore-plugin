@@ -14,10 +14,15 @@ MuseScore {
 
     property string currentScreen: "login"
 
+    // Supabase password login uses the public project URL and publishable key.
+    // Never put a secret/service-role key or database URL in this plugin.
+    property string supabaseUrl: "https://hlvcdocdmfpdpoigjetx.supabase.co"
+    property string supabaseKey: "sb_publishable_xBs_9larGHI3HrkvuRS_Jg_25kMH8M2"
+
     // ------------------------------------------------------------------
     // SCORECONTROL BACKEND
-    // Authentication and project operations go through the backend. The
-    // plugin never writes to Supabase directly.
+    // Project operations go through the backend. Password login uses Supabase
+    // Auth directly; the plugin never writes to the database.
     // ------------------------------------------------------------------
     property string apiBase: "http://localhost:3000/api"
     // The backend checks the Origin on state-changing requests.
@@ -65,15 +70,48 @@ MuseScore {
     property string membersInfo: ""
 
     // ------------------------------------------------------------------
-    // UI identity is kept in memory; the authenticated session is an API cookie.
+    // Identity and Supabase tokens are kept in memory; project requests use the API cookie.
     // ------------------------------------------------------------------
     property bool authBusy: false
     property string authError: ""
     property string authInfo: ""
     // Shown on the login button while checking the session and loading projects.
     property string authStage: ""
+    property string accessToken: ""
+    property string refreshToken: ""
     property string userEmail: ""
     property string currentUserId: ""
+
+    function authRequest(path, payload, token, callback) {
+        var xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            var body = {}
+            try {
+                body = JSON.parse(xhr.responseText)
+            } catch (e) {
+                // empty or non-JSON body
+            }
+            callback(xhr.status, body)
+        }
+        xhr.open("POST", supabaseUrl + path)
+        xhr.setRequestHeader("Content-Type", "application/json")
+        xhr.setRequestHeader("apikey", supabaseKey)
+        if (token !== "")
+            xhr.setRequestHeader("Authorization", "Bearer " + token)
+        xhr.send(JSON.stringify(payload))
+    }
+
+    function errorText(status, body) {
+        if (status === 0)
+            return "Could not reach the server. Check your connection and the Supabase URL."
+        if (body.msg) return body.msg
+        if (body.error_description) return body.error_description
+        if (body.message) return body.message
+        if (body.error) return body.error
+        return "Something went wrong (HTTP " + status + ")."
+    }
 
     // Request to our backend. Its HttpOnly session cookie is sent with later
     // requests. callback(httpStatus, parsedJsonBody).
@@ -91,7 +129,6 @@ MuseScore {
             callback(xhr.status, body)
         }
         xhr.open(method, apiBase + path)
-        xhr.withCredentials = true
         xhr.setRequestHeader("Content-Type", "application/json")
         xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
         if (apiOrigin !== "")
@@ -117,13 +154,13 @@ MuseScore {
         return "Something went wrong (HTTP " + status + ")."
     }
 
-    // Called after a successful ScoreControl API signup or login. Confirm the
-    // cookie session with /auth/me before loading projects and routing:
+    // Called after a successful ScoreControl API signup. Confirm the cookie
+    // session with /auth/me before loading projects and routing:
     //   has projects -> dashboard (all projects, newest first)
     //   no projects  -> create project
     //   server error -> dashboard, which shows the error and a Retry button
     // authBusy stays on until routing is done, so the login button shows progress.
-    function routeAfterSignIn(fallbackIdentity) {
+    function routeAfterApiSignUp(fallbackIdentity) {
         backendLoggedIn = true
         userEmail = fallbackIdentity
         currentUserId = ""
@@ -145,6 +182,44 @@ MuseScore {
             var user = data.user || data
             userEmail = user.email || user.username || fallbackIdentity
             currentUserId = user.id || user.userId || data.userId || ""
+            authStage = "Loading your projects..."
+            loadProjects(function(loaded) {
+                authBusy = false
+                authStage = ""
+                if (loaded && userProjects.length === 0)
+                    currentScreen = "createProject"
+                else
+                    currentScreen = "dashboard"
+            })
+        })
+    }
+
+    function backendLogIn(email, password, callback) {
+        apiRequest("POST", "/auth/login", { identifier: email, password: password },
+            function(status, body) {
+                backendLoggedIn = (status === 200)
+                callback(backendLoggedIn,
+                         backendLoggedIn ? "" : apiErrorText(status, body))
+            })
+    }
+
+    // Keep password login in the same order as main: Supabase first, then the
+    // ScoreControl cookie session, then the project list.
+    function routeAfterSignIn(email, password) {
+        projectError = ""
+        projectsError = ""
+        authBusy = true
+        authStage = "Connecting..."
+        backendLogIn(email, password, function(ok, message) {
+            if (!ok) {
+                authBusy = false
+                authStage = ""
+                userProjects = []
+                projectsError = "Signed in, but couldn't connect to the ScoreControl server: "
+                                 + message
+                currentScreen = "dashboard"
+                return
+            }
             authStage = "Loading your projects..."
             loadProjects(function(loaded) {
                 authBusy = false
@@ -485,6 +560,13 @@ MuseScore {
         })
     }
 
+    function startSession(body) {
+        accessToken = body.access_token
+        refreshToken = body.refresh_token
+        userEmail = (body.user && body.user.email) ? body.user.email : ""
+        currentUserId = (body.user && body.user.id) ? body.user.id : ""
+    }
+
     function clearForms() {
         loginPasswordField.text = ""
         signupPasswordField.text = ""
@@ -554,28 +636,29 @@ MuseScore {
                     return
                 }
                 clearForms()
-                routeAfterSignIn(email)
+                routeAfterApiSignUp(email)
             })
     }
 
-    function logIn(identifier, password) {
+    function logIn(email, password) {
         authError = ""
         authInfo = ""
-        if (identifier === "" || password === "") {
-            authError = "Enter your email or username and password."
+        if (email === "" || password === "") {
+            authError = "Enter your email and password."
             return
         }
         authBusy = true
-        apiRequest("POST", "/auth/login",
-            { identifier: identifier, password: password },
+        authRequest("/auth/v1/token?grant_type=password",
+            { email: email, password: password }, "",
             function(status, body) {
                 authBusy = false
-                if (status !== 200) {
-                    authError = apiErrorText(status, body)
+                if (status !== 200 || !body.access_token) {
+                    authError = errorText(status, body)
                     return
                 }
                 clearForms()
-                routeAfterSignIn(identifier)
+                startSession(body)
+                routeAfterSignIn(email, password)
             })
     }
 
@@ -599,6 +682,9 @@ MuseScore {
     }
 
     function logOut() {
+        var token = accessToken
+        accessToken = ""
+        refreshToken = ""
         if (backendLoggedIn) {
             apiRequest("POST", "/auth/logout", {}, function(status, body) {
                 if (status < 200 || status >= 300)
@@ -631,6 +717,8 @@ MuseScore {
         clearForms()
         resetCreateProjectForm()
         currentScreen = "login"
+        if (token !== "")
+            authRequest("/auth/v1/logout", {}, token, function(status, body) {})
     }
 
     Rectangle {
@@ -708,10 +796,11 @@ MuseScore {
                 }
 
                 TextField {
-                    id: loginIdentifierField
+                    id: loginEmailField
                     width: parent.width
                     height: 42
-                    placeholderText: "Email or username"
+                    placeholderText: "Email"
+                    inputMethodHints: Qt.ImhEmailCharactersOnly
                     enabled: !authBusy
                 }
 
@@ -722,7 +811,7 @@ MuseScore {
                     placeholderText: "Password"
                     echoMode: TextInput.Password
                     enabled: !authBusy
-                    onAccepted: logIn(loginIdentifierField.text.trim(), text)
+                    onAccepted: logIn(loginEmailField.text.trim(), text)
                 }
 
                 Text {
@@ -744,7 +833,7 @@ MuseScore {
 
                 Button {
                     id: forgotPasswordButton
-                    text: "Forgot password? (use your email)"
+                    text: "Forgot password?"
                     flat: true
                     width: parent.width
                     enabled: !authBusy
@@ -757,7 +846,7 @@ MuseScore {
                         verticalAlignment: Text.AlignVCenter
                     }
 
-                    onClicked: requestPasswordReset(loginIdentifierField.text.trim())
+                    onClicked: requestPasswordReset(loginEmailField.text.trim())
                 }
 
                 Button {
@@ -767,7 +856,7 @@ MuseScore {
                     height: 45
                     enabled: !authBusy
 
-                    onClicked: logIn(loginIdentifierField.text.trim(), loginPasswordField.text)
+                    onClicked: logIn(loginEmailField.text.trim(), loginPasswordField.text)
                 }
 
                 Button {
