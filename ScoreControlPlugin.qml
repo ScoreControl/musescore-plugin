@@ -1626,8 +1626,18 @@ MuseScore {
                     Layout.fillWidth: true
 
                     Button {
+                        id: membersBackButton
                         text: "‹  Back"
                         flat: true
+
+                        contentItem: Text {
+                            text: membersBackButton.text
+                            font: membersBackButton.font
+                            color: membersBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
                         onClicked: currentScreen = "home"
                     }
 
