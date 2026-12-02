@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import MuseScore 3.0
+import FileIO 3.0
 
 MuseScore {
     menuPath: "Plugins.GitHub"
@@ -14,7 +15,7 @@ MuseScore {
 
     property string currentScreen: "login"
 
-    // Supabase password login uses the public project URL and publishable key.
+    // Supabase configuration is retained for legacy signup/password helpers.
     // Never put a secret/service-role key or database URL in this plugin.
     property string supabaseUrl: "https://hlvcdocdmfpdpoigjetx.supabase.co"
     property string supabaseKey: "sb_publishable_xBs_9larGHI3HrkvuRS_Jg_25kMH8M2"
@@ -25,7 +26,7 @@ MuseScore {
     // Auth directly; the plugin never writes to the database.
     // ------------------------------------------------------------------
     property string apiBase: "http://localhost:3000/api"
-    // The backend checks the Origin on state-changing requests.
+    // The backend checks the Origin on state-changing cookie requests.
     property string apiOrigin: "http://localhost:3000"
 
     // ------------------------------------------------------------------
@@ -62,6 +63,43 @@ MuseScore {
     property string commitDate: ""
     property string commitAuthor: ""
 
+    // COMMIT / PULL-REQUEST STATE
+    property bool commitBusy: false
+    property string commitStatus: ""
+    property string forkBranchName: ""
+    property var pendingCommitMetadata: null
+    property string pendingCommitXml: ""
+    property string pendingCommitKey: ""
+    property var openPullRequests: []
+    property bool pullRequestsLoading: false
+    property bool mergeBusy: false
+    property string mergeStatus: ""
+    property var mergeConflicts: []
+    property int mergePollNumber: 0
+
+    // PULL / HISTORY / BRANCH STATE
+    property var projectBranches: []
+    property bool branchesLoading: false
+    property string branchesError: ""
+    property var historyCommits: []
+    property bool historyLoading: false
+    property string historyError: ""
+    property string historyCursor: ""
+    property var selectedHistoryCommit: null
+    property bool pullBusy: false
+    property string pullStatus: ""
+
+    FileIO {
+        id: scoreFileIO
+    }
+
+    Timer {
+        id: mergeConflictTimer
+        interval: 2500
+        repeat: false
+        onTriggered: pollMergePullRequest(mergePollNumber)
+    }
+
     // PROJECT MEMBERS
     property var projectMembers: []
     property bool membersLoading: false
@@ -70,7 +108,7 @@ MuseScore {
     property string membersInfo: ""
 
     // ------------------------------------------------------------------
-    // Identity and Supabase tokens are kept in memory; project requests use the API cookie.
+    // Identity and Supabase tokens are kept in memory.
     // ------------------------------------------------------------------
     property bool authBusy: false
     property string authError: ""
@@ -113,8 +151,7 @@ MuseScore {
         return "Something went wrong (HTTP " + status + ")."
     }
 
-    // Request to our backend. Its HttpOnly session cookie is sent with later
-    // requests. callback(httpStatus, parsedJsonBody).
+    // Request to the backend using the existing API cookie session.
     function apiRequest(method, path, payload, callback) {
         var xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function() {
@@ -302,8 +339,6 @@ MuseScore {
         var payload = { name: name }
         if (description !== "")
             payload.description = description   // optional; saved to projects.description
-        if (slug !== "")
-            payload.slug = slug
         apiRequest("POST", "/projects", payload, function(status, body) {
             projectBusy = false
             if (status !== 201 && status !== 200) {
@@ -481,10 +516,7 @@ MuseScore {
         })
     }
 
-    // The "metadata" JSON part for POST /api/projects/:id/commits (API contract, section 7).
-    // The request also needs the score file itself as a multipart part named by "field".
-    // TODO when the backend commit route exists: export the score to MusicXML, send it
-    // with this metadata, then clear firstCommitMessage and call loadCurrentCommit().
+    // Metadata JSON part for POST /api/projects/:id/commits (API contract, section 7).
     function buildCommitMetadata(message, parentHash, scorePath) {
         return {
             branch: currentBranch,
@@ -493,6 +525,356 @@ MuseScore {
             newBranch: null,
             files: [ { field: "f0", path: scorePath, format: "MUSICXML", role: "primary" } ]
         }
+    }
+
+    function newIdempotencyKey() {
+        var randomPart = Math.floor(Math.random() * 1000000000).toString()
+        return "SC" + Date.now().toString() + "-" + randomPart
+    }
+
+    function validBranchName(name) {
+        name = (name || "").trim()
+        if (name.length < 1 || name.length > 64)
+            return false
+        if (!/^[A-Za-z0-9._/-]+$/.test(name))
+            return false
+        if (name.charAt(0) === "/" || name.charAt(0) === ".")
+            return false
+        if (name.substring(name.length - 5) === ".lock")
+            return false
+        if (name.indexOf("..") !== -1 || name.indexOf("//") !== -1)
+            return false
+        if (name.charAt(name.length - 1) === "/" || name.charAt(name.length - 1) === ".")
+            return false
+        return true
+    }
+
+    function exportCurrentScoreForCommit(callback) {
+        if (!curScore) {
+            callback(false, "", "There is no score open.")
+            return
+        }
+        var pluginDir = Qt.resolvedUrl(".").toString().replace(/^file:\/\/\/+/, "")
+        var path = pluginDir + "/scorecontrol-temp-" + Date.now() + ".musicxml"
+        var exported = curScore.writeScore(path, "musicxml")
+        if (exported === false) {
+            callback(false, "", "MuseScore could not export this score as MusicXML.")
+            return
+        }
+        var reader = new XMLHttpRequest()
+        reader.onreadystatechange = function() {
+            if (reader.readyState !== XMLHttpRequest.DONE)
+                return
+            if (reader.status !== 200 && reader.status !== 0) {
+                callback(false, "", "Could not read the exported MusicXML.")
+                return
+            }
+            var xml = reader.responseText || ""
+            if (xml === "") {
+                callback(false, "", "The exported MusicXML was empty.")
+                return
+            }
+            callback(true, xml, "")
+        }
+        reader.open("GET", "file://" + (path.charAt(0) === "/" ? "" : "/") + path, false)
+        reader.send()
+    }
+
+    function sendCommitRequest(metadata, xml, idempotencyKey, callback) {
+        var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
+        var body = "--" + boundary + "\r\n"
+                 + "Content-Disposition: form-data; name=\"metadata\"\r\n\r\n"
+                 + JSON.stringify(metadata) + "\r\n"
+                 + "--" + boundary + "\r\n"
+                 + "Content-Disposition: form-data; name=\"f0\"; filename=\"sonata.musicxml\"\r\n"
+                 + "Content-Type: application/vnd.recordare.musicxml+xml\r\n\r\n"
+                 + xml + "\r\n"
+                 + "--" + boundary + "--\r\n"
+
+        var xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            var response = {}
+            try {
+                response = JSON.parse(xhr.responseText)
+            } catch (e) {
+                // empty or non-JSON body
+            }
+            callback(xhr.status, response)
+        }
+        xhr.open("POST", apiBase + "/projects/"
+                 + encodeURIComponent(currentProjectId) + "/commits")
+        xhr.setRequestHeader("Content-Type", "multipart/form-data; boundary=" + boundary)
+        xhr.setRequestHeader("Idempotency-Key", idempotencyKey)
+        xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
+        if (apiOrigin !== "")
+            xhr.setRequestHeader("Origin", apiOrigin)
+        xhr.send(body)
+    }
+
+    function commitWithMetadata(metadata, xml, idempotencyKey) {
+        pendingCommitMetadata = metadata
+        pendingCommitXml = xml
+        pendingCommitKey = idempotencyKey
+        sendCommitRequest(metadata, xml, idempotencyKey, function(status, body) {
+            commitBusy = false
+            if (status === 201) {
+                var data = body.data || {}
+                var c = data.commit || {}
+                var b = data.branch || {}
+                commitStatus = "Committed " + (c.shortHash || (c.hash ? c.hash.substring(0, 7) : ""))
+                commitError = ""
+                firstCommitMessage = ""
+                if (b.name)
+                    currentBranch = b.name
+                clearCommit()
+                loadCurrentCommit()
+                return
+            }
+            var e = body.error || {}
+            if (e.code === "STALE_PARENT") {
+                var d = e.details || {}
+                commitStatus = ""
+                commitError = "The branch moved while you were committing."
+                        + " Choose a branch name to keep this version as a fork."
+                forkBranchName = forkBranchName !== "" ? forkBranchName : "commit-" + Date.now()
+            } else if (e.code === "NO_CHANGES") {
+                commitStatus = ""
+                commitError = "Nothing changed: this snapshot is identical to the parent."
+            } else if (e.code === "BRANCH_EXISTS") {
+                commitStatus = ""
+                commitError = "That branch name is already taken. Choose another name."
+            } else if (e.code === "BRANCH_ARCHIVED") {
+                commitStatus = ""
+                commitError = "This branch is archived. Choose an active branch."
+            } else if (status === 401) {
+                backendLoggedIn = false
+                commitError = apiErrorText(status, body)
+            } else {
+                commitStatus = ""
+                commitError = apiErrorText(status, body)
+            }
+        })
+    }
+
+    function commitChanges(message) {
+        if (!backendLoggedIn || currentProjectId === "") {
+            commitError = "Log in and open a project before committing."
+            return
+        }
+        if (currentProjectRole === "VIEWER") {
+            commitError = "Your role is viewer; only editors and owners can commit."
+            return
+        }
+        message = (message || "").trim()
+        if (message === "") {
+            commitError = "Enter a commit message."
+            return
+        }
+        commitBusy = true
+        commitError = ""
+        commitStatus = "Checking branch status..."
+        exportCurrentScoreForCommit(function(ok, xml, exportError) {
+            if (!ok) {
+                commitBusy = false
+                commitStatus = ""
+                commitError = exportError
+                return
+            }
+            var scorePath = "sonata.musicxml"
+            var localHash = hasCommit ? commitHash : ""
+            var syncPath = "/projects/" + encodeURIComponent(currentProjectId) + "/sync"
+                         + "?branch=" + encodeURIComponent(currentBranch)
+                         + (localHash !== "" ? "&commit=" + encodeURIComponent(localHash) : "")
+            apiRequest("GET", syncPath, null, function(status, body) {
+                if (status !== 200) {
+                    commitBusy = false
+                    commitStatus = ""
+                    commitError = apiErrorText(status, body)
+                    return
+                }
+                var data = body.data || {}
+                var branch = data.branch || {}
+                var relation = data.relation || "none"
+                var parentHash = null
+                var newBranch = null
+
+                if (relation === "same")
+                    parentHash = branch.headHash || localHash
+                else if (relation === "empty")
+                    parentHash = null
+                else if (relation === "behind" || relation === "unrelated"
+                         || (relation === "none" && branch.headHash)) {
+                    if (!validBranchName(forkBranchName)) {
+                        commitBusy = false
+                        commitStatus = ""
+                        commitError = "This score is behind the branch. Enter a valid branch name"
+                                + " to create a fork (letters, numbers, ., _, -, /)."
+                        return
+                    }
+                    parentHash = localHash !== "" ? localHash : branch.headHash
+                    newBranch = { name: forkBranchName.trim() }
+                } else if (relation === "none") {
+                    parentHash = null
+                }
+
+                var metadata = {
+                    branch: currentBranch,
+                    parentHash: parentHash,
+                    message: message,
+                    newBranch: newBranch,
+                    files: [ { field: "f0", path: scorePath,
+                               format: "MUSICXML", role: "primary" } ]
+                }
+                commitStatus = "Uploading..."
+                commitWithMetadata(metadata, xml, newIdempotencyKey())
+            })
+        })
+    }
+
+    function retryCommitOnNewBranch() {
+        if (!pendingCommitMetadata || pendingCommitXml === "") {
+            commitError = "No failed commit is ready to retry."
+            return
+        }
+        if (!validBranchName(forkBranchName)) {
+            commitError = "Enter a valid branch name."
+            return
+        }
+        var metadata = {
+            branch: pendingCommitMetadata.branch,
+            parentHash: pendingCommitMetadata.parentHash,
+            message: pendingCommitMetadata.message,
+            newBranch: { name: forkBranchName.trim() },
+            files: pendingCommitMetadata.files
+        }
+        commitBusy = true
+        commitError = ""
+        commitStatus = "Uploading fork..."
+        commitWithMetadata(metadata, pendingCommitXml, newIdempotencyKey())
+    }
+
+    function loadOpenPullRequests(callback) {
+        if (!backendLoggedIn || currentProjectId === "")
+            return
+        pullRequestsLoading = true
+        mergeStatus = ""
+        apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/pulls?status=open", null, function(status, body) {
+            pullRequestsLoading = false
+            if (status !== 200) {
+                mergeStatus = apiErrorText(status, body)
+                openPullRequests = []
+                if (callback) callback(false)
+                return
+            }
+            var data = body.data || {}
+            openPullRequests = data.pullRequests || data
+            if (callback) callback(true)
+        })
+    }
+
+    function createPullRequest(title, source, target) {
+        title = (title || "").trim()
+        source = (source || "").trim()
+        target = (target || "").trim()
+        if (title === "" || source === "" || target === "") {
+            mergeStatus = "Enter a title, source branch, and target branch."
+            return
+        }
+        mergeBusy = true
+        mergeStatus = "Opening pull request..."
+        mergeConflicts = []
+        apiRequest("POST", "/projects/" + encodeURIComponent(currentProjectId) + "/pulls",
+            { title: title, description: null, source: source, target: target },
+            function(status, body) {
+                mergeBusy = false
+                if (status === 201) {
+                    mergeStatus = "Pull request opened."
+                    loadOpenPullRequests()
+                    return
+                }
+                var e = body.error || {}
+                if (status === 409 && e.code === "PR_EXISTS"
+                        && e.details && e.details.number)
+                    mergeStatus = "A pull request already exists: #" + e.details.number
+                else
+                    mergeStatus = apiErrorText(status, body)
+            })
+    }
+
+    function pollMergePullRequest(number) {
+        if (!number)
+            return
+        apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/pulls/" + encodeURIComponent(number), null,
+            function(status, body) {
+                if (status !== 200)
+                    return
+                var data = body.data || {}
+                var pr = data.pullRequest || data
+                if (pr.conflicts) {
+                    mergeConflicts = pr.conflicts
+                }
+                if (mergeConflicts.length > 0) {
+                    var hasPendingNotes = false
+                    for (var i = 0; i < mergeConflicts.length; ++i) {
+                        if (!mergeConflicts[i].note)
+                            hasPendingNotes = true
+                    }
+                    if (hasPendingNotes)
+                        mergeConflictTimer.restart()
+                }
+            })
+    }
+
+    function mergePullRequest(number) {
+        if (!number) {
+            mergeStatus = "No pull request selected."
+            return
+        }
+        mergeBusy = true
+        mergeStatus = "Merging pull request #" + number + "..."
+        mergeConflicts = []
+        apiRequest("POST", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/pulls/" + encodeURIComponent(number) + "/merge", null,
+            function(status, body) {
+                mergeBusy = false
+                var e = body.error || {}
+                var code = e.code || ""
+                if (status === 200) {
+                    var data = body.data || {}
+                    mergeStatus = data.fastForward
+                        ? "Fast-forward completed."
+                        : "Merge commit created."
+                    mergeConflicts = []
+                    loadOpenPullRequests()
+                    loadCurrentCommit()
+                    return
+                }
+                if (status === 422 && code === "NO_CHANGES") {
+                    mergeStatus = "The source has nothing new to merge."
+                } else if (status === 409 && code === "MERGE_CONFLICTS") {
+                    mergeConflicts = (e.details && e.details.conflicts)
+                        ? e.details.conflicts : []
+                    mergeStatus = "Merge conflicts found. Resolve them in MuseScore,"
+                            + " commit to the source branch, then merge again."
+                    mergePollNumber = number
+                    mergeConflictTimer.restart()
+                } else if (status === 409 && code === "NEEDS_MANUAL_MERGE") {
+                    mergeStatus = "This merge needs to be resolved manually in MuseScore."
+                            + " Commit the resolved source branch, then merge again."
+                } else if (status === 409 && code === "STALE_PARENT") {
+                    mergeStatus = "A branch moved during the merge. Try merging again."
+                } else if (status === 503) {
+                    mergeStatus = "The merge service is temporarily unavailable. Try again."
+                } else if (status === 500) {
+                    mergeStatus = apiErrorText(status, body)
+                } else {
+                    mergeStatus = apiErrorText(status, body)
+                }
+            })
     }
 
     // Message for the next commit: the one typed on Create Project if this
@@ -558,6 +940,153 @@ MuseScore {
             commitDate = formatDate(c.createdAt)
             commitAuthor = (c.author && c.author.username) ? c.author.username : ""
         })
+    }
+
+    function loadProjectBranches() {
+        if (currentProjectId === "" || !backendLoggedIn)
+            return
+        branchesLoading = true
+        branchesError = ""
+        apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/branches", null, function(status, body) {
+            branchesLoading = false
+            if (status !== 200) {
+                projectBranches = []
+                branchesError = apiErrorText(status, body)
+                return
+            }
+            var data = body.data || {}
+            projectBranches = data.branches || []
+        })
+    }
+
+    function loadBranchHistory(branchName, cursor) {
+        branchName = branchName || currentBranch
+        cursor = cursor || ""
+        if (currentProjectId === "")
+            return
+        historyLoading = true
+        historyError = ""
+        var path = "/projects/" + encodeURIComponent(currentProjectId)
+                 + "/branches/" + encodeURIComponent(branchName) + "/commits?limit=30"
+        if (cursor !== "")
+            path += "&cursor=" + encodeURIComponent(cursor)
+        apiRequest("GET", path, null, function(status, body) {
+            historyLoading = false
+            if (status !== 200) {
+                historyCommits = []
+                historyCursor = ""
+                historyError = apiErrorText(status, body)
+                return
+            }
+            var data = body.data || {}
+            var commits = data.commits || []
+            if (cursor === "")
+                historyCommits = commits
+            else
+                historyCommits = historyCommits.concat(commits)
+            historyCursor = data.nextCursor || ""
+        })
+    }
+
+    function openBranchCommit(branchName) {
+        branchName = (branchName || "").trim()
+        if (branchName === "")
+            return
+        var branch = null
+        for (var i = 0; i < projectBranches.length; ++i) {
+            if (projectBranches[i].name === branchName) {
+                branch = projectBranches[i]
+                break
+            }
+        }
+        if (!branch || !branch.headHash) {
+            branchesError = "This branch has no commits to pull."
+            return
+        }
+        pullCommit(branch.headHash, branchName)
+    }
+
+    function pullCommit(commitHash, branchName) {
+        commitHash = (commitHash || "").trim()
+        if (commitHash === "" || currentProjectId === "") {
+            pullStatus = "No commit is available to pull."
+            return
+        }
+        branchName = branchName || currentBranch
+        pullBusy = true
+        pullStatus = "Loading commit " + commitHash.substring(0, 7) + "..."
+        historyError = ""
+        branchesError = ""
+
+        apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/commits/" + encodeURIComponent(commitHash), null,
+            function(detailStatus, detailBody) {
+                if (detailStatus !== 200) {
+                    pullBusy = false
+                    pullStatus = apiErrorText(detailStatus, detailBody)
+                    return
+                }
+                var detail = (detailBody.data && detailBody.data.commit)
+                           ? detailBody.data.commit
+                           : (detailBody.commit || {})
+                var files = detail.files || []
+                var primary = null
+                for (var i = 0; i < files.length; ++i) {
+                    if (files[i].role === "primary") {
+                        primary = files[i]
+                        break
+                    }
+                }
+                if (!primary) {
+                    pullBusy = false
+                    pullStatus = "This commit has no primary score file."
+                    return
+                }
+                apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
+                           + "/blobs/" + encodeURIComponent(primary.sha256)
+                           + "?encoding=base64", null,
+                    function(blobStatus, blobBody) {
+                        pullBusy = false
+                        if (blobStatus !== 200) {
+                            pullStatus = apiErrorText(blobStatus, blobBody)
+                            return
+                        }
+                        var data = blobBody.data || {}
+                        var base64 = data.base64 || ""
+                        if (base64 === "") {
+                            pullStatus = "The server returned an empty score blob."
+                            return
+                        }
+                        var xml = Qt.atob(base64)
+                        if (!xml) {
+                            pullStatus = "The downloaded score could not be decoded."
+                            return
+                        }
+                        var tempPath = Qt.resolvedUrl(".").toString()
+                                .replace(/^file:\/\/\/+/, "")
+                                + "/scorecontrol-pull-" + Date.now()
+                                + (primary.format === "MSCZ" ? ".mscz" : ".musicxml")
+                        scoreFileIO.source = "file://" + tempPath
+                        var wrote = scoreFileIO.write(xml)
+                        if (!wrote) {
+                            pullStatus = "MuseScore could not write the downloaded score."
+                            return
+                        }
+                        currentBranch = branchName
+                        commitHash = detail.hash || commitHash
+                        commitShortHash = detail.shortHash
+                            || (commitHash ? commitHash.substring(0, 7) : "")
+                        commitMessage = detail.message || ""
+                        commitDate = formatDate(detail.createdAt)
+                        commitAuthor = (detail.author && detail.author.username)
+                            ? detail.author.username : ""
+                        hasCommit = true
+                        pullStatus = "Pulled " + commitShortHash + "."
+                        Qt.openUrlExternally("file://" + tempPath)
+                        currentScreen = "home"
+                    })
+            })
     }
 
     function startSession(body) {
@@ -1394,7 +1923,10 @@ MuseScore {
             Column {
                 visible: currentScreen === "home"
                 // Fetch the real commit every time Home opens.
-                onVisibleChanged: if (visible) loadCurrentCommit()
+                onVisibleChanged: if (visible) {
+                    loadCurrentCommit()
+                    loadOpenPullRequests()
+                }
 
                 anchors.fill: parent
                 anchors.margins: 20
@@ -1543,6 +2075,41 @@ MuseScore {
                         // First commit: start with the message typed on Create Project.
                         newCommitMessage.text = nextCommitMessage(newCommitMessage.text)
                         currentScreen = "commit"
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: mergeStatusText.implicitHeight + 24
+                    visible: mergeStatus !== "" || mergeConflicts.length > 0
+                    color: mergeConflicts.length > 0 ? "#ffebe9" : "#ddf4ff"
+                    border.color: mergeConflicts.length > 0 ? "#ff8182" : "#54aeff"
+                    radius: 6
+
+                    Text {
+                        id: mergeStatusText
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 12
+                        text: mergeStatus + (mergeConflicts.length > 0
+                              ? "\n" + mergeConflicts[0].location + ": "
+                                + mergeConflicts[0].description : "")
+                        wrapMode: Text.WordWrap
+                        color: mergeConflicts.length > 0 ? "#cf222e" : "#57606a"
+                        font.pixelSize: 12
+                    }
+                }
+
+                Button {
+                    width: parent.width
+                    height: 43
+                    text: mergeBusy ? "Merging..." : "Merge Open Pull Request  →"
+                    enabled: !mergeBusy && openPullRequests.length > 0
+                    visible: openPullRequests.length > 0
+                    onClicked: {
+                        var pr = openPullRequests[0]
+                        mergePullRequest(pr.number)
                     }
                 }
 
@@ -1851,7 +2418,7 @@ MuseScore {
                 }
 
                 Text {
-                    text: "Branch: main"
+                    text: "Branch: " + currentBranch
                     color: "#57606a"
                 }
 
@@ -1869,6 +2436,28 @@ MuseScore {
                     placeholderText: "Describe your changes..."
                 }
 
+                Text {
+                    visible: commitError !== ""
+                    text: commitError
+                    wrapMode: Text.WordWrap
+                    color: "#cf222e"
+                }
+
+                Text {
+                    visible: commitStatus !== ""
+                    text: commitStatus
+                    wrapMode: Text.WordWrap
+                    color: "#57606a"
+                }
+
+                TextField {
+                    id: forkBranchField
+                    width: parent.width
+                    placeholderText: "Fork branch name (only if needed)"
+                    text: forkBranchName
+                    onTextChanged: forkBranchName = text
+                }
+
                 Item {
                     width: 1
                     height: 20
@@ -1879,9 +2468,10 @@ MuseScore {
 
                     width: parent.width
                     height: 45
+                    enabled: !commitBusy
 
                     onClicked: {
-                        currentScreen = "home"
+                        commitChanges(newCommitMessage.text)
                     }
                 }
             }
@@ -1889,6 +2479,11 @@ MuseScore {
             // HISTORY SCREEN
             Column {
                 visible: currentScreen === "history"
+                onVisibleChanged: if (visible) {
+                    selectedHistoryCommit = null
+                    historyCursor = ""
+                    loadBranchHistory(currentBranch, "")
+                }
 
                 anchors.fill: parent
                 anchors.margins: 20
@@ -1924,77 +2519,86 @@ MuseScore {
                     font.pixelSize: 12
                 }
 
-                Rectangle {
+                Text {
+                    visible: historyError !== ""
+                    text: historyError
+                    color: "#cf222e"
+                    wrapMode: Text.WordWrap
                     width: parent.width
-                    height: 75
+                }
 
-                    color: "white"
-                    border.color: "#0969da"
-                    border.width: 2
-                    radius: 6
+                Text {
+                    visible: historyLoading
+                    text: "Loading history..."
+                    color: "#57606a"
+                }
 
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
+                ListView {
+                    id: historyList
+                    width: parent.width
+                    height: 360
+                    clip: true
+                    spacing: 8
+                    model: historyCommits
 
-                        text: "●  a1b2c3d4\n\n"
-                              + "    Initial commit"
-                        color: "#24292f"
-                        font.pixelSize: 12
+                    delegate: Rectangle {
+                        width: historyList.width
+                        height: 76
+                        color: "white"
+                        border.color: selectedHistoryCommit
+                            && selectedHistoryCommit.hash === modelData.hash
+                            ? "#0969da" : "#d0d7de"
+                        border.width: selectedHistoryCommit
+                            && selectedHistoryCommit.hash === modelData.hash ? 2 : 1
+                        radius: 6
+
+                        Column {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 4
+
+                            Text {
+                                text: "●  " + (modelData.shortHash
+                                      || modelData.hash.substring(0, 7))
+                                font.family: "Courier"
+                                font.bold: true
+                            }
+                            Text {
+                                text: modelData.message || "(no message)"
+                                color: "#57606a"
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: selectedHistoryCommit = modelData
+                        }
                     }
                 }
 
-                Rectangle {
+                Button {
+                    text: historyLoading ? "Loading..." : "Load More"
                     width: parent.width
-                    height: 75
-
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
-
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-
-                        text: "○  9f8e7d6c\n\n"
-                              + "    Added melody"
-                        color: "#24292f"
-                        font.pixelSize: 12
-                    }
+                    enabled: !historyLoading && historyCursor !== ""
+                    visible: historyCursor !== ""
+                    onClicked: loadBranchHistory(currentBranch, historyCursor)
                 }
 
-                Rectangle {
-                    width: parent.width
-                    height: 75
-
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
-
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-
-                        text: "○  3c2b1a0f\n\n"
-                              + "    Fixed layout"
-                        color: "#24292f"
-                        font.pixelSize: 12
-                    }
-                }
-
-                Item {
-                    width: 1
-                    height: 20
+                Text {
+                    visible: !historyLoading && historyError === "" && historyCommits.length === 0
+                    text: "No commits found on " + currentBranch + "."
+                    color: "#57606a"
                 }
 
                 Button {
                     text: "Use This Commit"
-
                     width: parent.width
                     height: 45
-
+                    enabled: !pullBusy && selectedHistoryCommit !== null
                     onClicked: {
-                        currentScreen = "home"
+                        pullCommit(selectedHistoryCommit.hash, currentBranch)
                     }
                 }
             }
@@ -2002,6 +2606,7 @@ MuseScore {
             // BRANCH SCREEN
             Column {
                 visible: currentScreen === "branches"
+                onVisibleChanged: if (visible) loadProjectBranches()
 
                 anchors.fill: parent
                 anchors.margins: 20
@@ -2033,85 +2638,64 @@ MuseScore {
 
                 Button {
                     text: "↻ Refresh"
-
                     width: parent.width
                     height: 38
+                    enabled: !branchesLoading
+                    onClicked: loadProjectBranches()
                 }
 
-                Rectangle {
+                Text {
+                    visible: branchesError !== ""
+                    text: branchesError
+                    color: "#cf222e"
+                    wrapMode: Text.WordWrap
                     width: parent.width
-                    height: 65
+                }
 
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
+                Text {
+                    visible: branchesLoading
+                    text: "Loading branches..."
+                    color: "#57606a"
+                }
 
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
+                Text {
+                    visible: pullStatus !== ""
+                    text: pullStatus
+                    color: pullStatus.indexOf("Pulled ") === 0 ? "#1a7f37" : "#57606a"
+                    wrapMode: Text.WordWrap
+                    width: parent.width
+                }
 
-                        text: "⑂  main\n\n"
-                              + "    Latest: a1b2c3d4"
-                        font.pixelSize: 12
-                    }
+                ListView {
+                    id: branchesList
+                    width: parent.width
+                    height: 430
+                    clip: true
+                    spacing: 8
+                    model: projectBranches
 
-                    MouseArea {
-                        anchors.fill: parent
+                    delegate: Rectangle {
+                        width: branchesList.width
+                        height: 65
+                        color: "white"
+                        border.color: modelData.name === currentBranch
+                            ? "#0969da" : "#d0d7de"
+                        radius: 6
 
-                        onClicked: {
-                            currentScreen = "home"
+                        Text {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            text: "⑂  " + modelData.name + "\n\n"
+                                  + (modelData.headHash
+                                     ? "Latest: " + modelData.headHash.substring(0, 7)
+                                     : "No commits yet")
+                            font.pixelSize: 12
                         }
-                    }
-                }
 
-                Rectangle {
-                    width: parent.width
-                    height: 65
-
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
-
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-
-                        text: "⑂  modified\n\n"
-                              + "    Latest: 7e6d5c4b"
-                        font.pixelSize: 12
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-
-                        onClicked: {
-                            currentScreen = "home"
-                        }
-                    }
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 65
-
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
-
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-
-                        text: "⑂  DONTUSETHISBRANCH\n\n"
-                              + "    Latest: 9a8b7c6d"
-                        font.pixelSize: 12
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-
-                        onClicked: {
-                            currentScreen = "limitedAccess"
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: !pullBusy
+                            onClicked: openBranchCommit(modelData.name)
                         }
                     }
                 }
