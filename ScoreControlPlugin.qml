@@ -178,6 +178,21 @@ MuseScore {
     // Only committing that work deletes the stash.
     property string restoredStashBranch: ""
     property string pendingPullDoneText: ""
+    // Which project and commit the open score came from (see rememberOpenScore).
+    // The open score is recognized by its name: MuseScore can hand plugins a new
+    // score object on every read of curScore, so comparing objects doesn't work.
+    property bool hasTrackedScore: false
+    property string trackedScoreName: ""
+    property string scoreProjectId: ""
+    property string scoreProjectName: ""
+    property string scoreCommitHash: ""
+    property string syncState: ""
+    property string syncError: ""
+    property string syncHeadHash: ""
+    property int syncCommitsAhead: 0
+    property int syncGeneration: 0
+    // false: the leave prompt can't offer "Save" (the open score is another project's)
+    property bool stashPromptAllowSave: true
 
     // Like the commit export, the stash export starts on a timer rather than
     // straight from the button click.
@@ -510,6 +525,8 @@ MuseScore {
         currentProjectDefaultBranch = p.defaultBranch || "main"
         restoredStashBranch = ""
         syncedScoreXml = ""
+        syncState = ""
+        syncHeadHash = ""
         firstCommitMessage = ""
         clearCommit()
         currentScreen = "home"   // the Home screen loads the commit when it opens
@@ -552,6 +569,8 @@ MuseScore {
             currentProjectDefaultBranch = p.defaultBranch || currentBranch
             restoredStashBranch = ""
             syncedScoreXml = ""
+            // The open score becomes this new project's (empty) main.
+            rememberOpenScore("")
             // Save the commit message for the project's first commit.
             firstCommitMessage = commitMessageField.text.trim()
             resetCreateProjectForm()
@@ -918,6 +937,9 @@ MuseScore {
                 newCommitMessage.text = ""
                 newCommitDescription.text = ""
                 syncedScoreXml = normalizeScoreXml(xml)
+                if (b.name)
+                    currentBranch = b.name
+                rememberOpenScore(c.hash || "")
                 firstCommitMessage = ""
                 // Committing the restored stash makes it stale, so delete it.
                 // Other work committed on the branch leaves the stash alone.
@@ -993,7 +1015,11 @@ MuseScore {
             }
             commitStatus = "Checking branch status..."
             var scorePath = "sonata.musicxml"
-            var localHash = hasCommit ? commitHash : ""
+            // Parent = the commit the open score came from, when the plugin knows it;
+            // otherwise the branch's latest (the old behavior).
+            var localHash = (trackedScoreIsOpen() && scoreProjectId === currentProjectId
+                             && scoreCommitHash !== "")
+                            ? scoreCommitHash : (hasCommit ? commitHash : "")
             var syncPath = "/projects/" + encodeURIComponent(currentProjectId) + "/sync"
                          + "?branch=" + encodeURIComponent(currentBranch)
                          + (localHash !== "" ? "&commit=" + encodeURIComponent(localHash) : "")
@@ -1659,13 +1685,21 @@ MuseScore {
 
     // Every branch switch goes through here. openLatest() pulls the target
     // branch's latest commit; it runs unless the user restores a stash.
-    function requestBranchSwitch(targetBranch, openLatest) {
+    // alwaysCheck: also check when staying on the same branch (pulling its latest).
+    // allowSave false: the open score belongs to another project, so it can't be
+    // stashed under this one; the prompt only offers to open without saving.
+    function requestBranchSwitch(targetBranch, openLatest, alwaysCheck, allowSave) {
         stashError = ""
         stashTargetBranch = targetBranch
         stashFromBranch = currentBranch
         stashContinue = openLatest
         stashTargetInfo = null
-        if (targetBranch !== currentBranch && scoreControlPlugin.curScore) {
+        stashPromptAllowSave = allowSave !== false
+        if (!stashPromptAllowSave && scoreControlPlugin.curScore) {
+            stashPrompt = "leave"
+            return
+        }
+        if ((targetBranch !== currentBranch || alwaysCheck) && scoreControlPlugin.curScore) {
             if (syncedScoreXml === "") {
                 stashPrompt = "leave"   // no record of the last commit or pull to compare with
                 return
@@ -1765,6 +1799,190 @@ MuseScore {
         } catch (e) {
             console.warn("Could not switch MuseScore to the score page: " + e)
         }
+    }
+
+    // ------------------------------------------------------------------
+    // SYNC STATUS + PULL LATEST
+    // The plugin remembers which project and commit the open score came from
+    // (set when it opens a commit or restores a stash, and when you commit).
+    // Home asks GET /sync whether that commit is still the branch's latest.
+    // ------------------------------------------------------------------
+
+    // True when the open score is the one the plugin last opened or committed.
+    function openScoreName() {
+        var score = scoreControlPlugin.curScore
+        if (!score)
+            return ""
+        return String(score.scoreName || score.title || "")
+    }
+
+    function trackedScoreIsOpen() {
+        return hasTrackedScore && !!scoreControlPlugin.curScore
+               && openScoreName() === trackedScoreName
+    }
+
+    // The open score's ScoreControl info is also stored inside the score as
+    // meta tags (saved with the file), so it survives restarting MuseScore.
+    function readScoreTag(name) {
+        try {
+            var score = scoreControlPlugin.curScore
+            return score ? String(score.metaTag("scorecontrol-" + name) || "") : ""
+        } catch (e) {
+            return ""
+        }
+    }
+
+    function writeScoreTags(projectId, projectName, branch, commit) {
+        try {
+            var score = scoreControlPlugin.curScore
+            if (!score)
+                return
+            score.setMetaTag("scorecontrol-project", projectId)
+            score.setMetaTag("scorecontrol-projectName", projectName)
+            score.setMetaTag("scorecontrol-branch", branch)
+            score.setMetaTag("scorecontrol-commit", commit)
+        } catch (e) {
+            console.warn("Could not store ScoreControl info in the score: " + e)
+        }
+    }
+
+    // When the plugin has no memory of the open score (MuseScore restarted, or the
+    // plugin reloaded), pick up the info stored in the score, if it has any.
+    function adoptScoreTags() {
+        if (trackedScoreIsOpen() || !scoreControlPlugin.curScore)
+            return
+        var project = readScoreTag("project")
+        if (project === "")
+            return
+        hasTrackedScore = true
+        trackedScoreName = openScoreName()
+        scoreProjectId = project
+        scoreProjectName = readScoreTag("projectName")
+        scoreCommitHash = readScoreTag("commit")
+    }
+
+    function rememberOpenScore(commit) {
+        hasTrackedScore = !!scoreControlPlugin.curScore
+        trackedScoreName = openScoreName()
+        writeScoreTags(currentProjectId, currentProjectName, currentBranch, commit || "")
+        scoreProjectId = currentProjectId
+        scoreProjectName = currentProjectName
+        scoreCommitHash = commit || ""
+    }
+
+    function forgetOpenScore() {
+        hasTrackedScore = false
+        trackedScoreName = ""
+        scoreProjectId = ""
+        scoreProjectName = ""
+        scoreCommitHash = ""
+    }
+
+    // syncState: "checking" | "same" | "behind" | "unrelated" | "unknown"
+    //            | "noScore" | "otherProject" | "empty" | "error"
+    function refreshSyncStatus() {
+        if (!backendLoggedIn || currentProjectId === "")
+            return
+        syncError = ""
+        adoptScoreTags()
+        if (!scoreControlPlugin.curScore) {
+            syncState = "noScore"
+        } else if (trackedScoreIsOpen() && scoreProjectId !== ""
+                   && scoreProjectId !== currentProjectId) {
+            syncState = "otherProject"
+            return
+        }
+        var known = trackedScoreIsOpen() && scoreProjectId === currentProjectId
+                    && scoreCommitHash !== ""
+        var generation = ++syncGeneration
+        if (syncState !== "noScore")
+            syncState = "checking"
+        var path = "/projects/" + encodeURIComponent(currentProjectId) + "/sync"
+                 + "?branch=" + encodeURIComponent(currentBranch)
+                 + (known ? "&commit=" + encodeURIComponent(scoreCommitHash) : "")
+        apiRequest("GET", path, null, function(status, body) {
+            if (generation !== syncGeneration)
+                return
+            if (status !== 200) {
+                syncState = "error"
+                syncError = apiErrorText(status, body)
+                return
+            }
+            var data = body.data || {}
+            var branch = data.branch || {}
+            syncHeadHash = branch.headHash || ""
+            syncCommitsAhead = data.commitsAhead || 0
+            if (!scoreControlPlugin.curScore) {
+                syncState = syncHeadHash === "" ? "empty" : "noScore"
+                return
+            }
+            var relation = data.relation || "none"
+            if (relation === "empty" || syncHeadHash === "")
+                syncState = "empty"
+            else if (!known || relation === "none")
+                syncState = "unknown"
+            else
+                syncState = relation   // same | behind | unrelated
+        })
+    }
+
+    // Opens the current branch's latest commit, checking for unsaved changes first.
+    function pullLatest() {
+        var branch = currentBranch
+        var otherProject = syncState === "otherProject"
+        var go = function(head) {
+            if (!head) {
+                syncState = "empty"
+                return
+            }
+            requestBranchSwitch(branch, function() { pullCommit(head, branch) },
+                                true, !otherProject)
+        }
+        if (syncHeadHash !== "" && !otherProject) {
+            go(syncHeadHash)
+            return
+        }
+        apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId) + "/branches/"
+                   + encodeURIComponent(branch) + "/commits?limit=1", null,
+            function(status, body) {
+                if (status !== 200) {
+                    syncState = "error"
+                    syncError = apiErrorText(status, body)
+                    return
+                }
+                var list = (body.data && body.data.commits) || []
+                go(list.length ? list[0].hash : "")
+            })
+    }
+
+    function syncBannerText() {
+        var b = currentBranch
+        if (syncState === "checking") return "Checking for updates on " + b + "..."
+        if (syncState === "same")
+            return "✓  Up to date with " + b + " (" + scoreCommitHash.substring(0, 7) + ")."
+        if (syncState === "behind")
+            return b + " has " + syncCommitsAhead + " new commit" + (syncCommitsAhead === 1 ? "" : "s")
+                   + " since your version. Pull to get your collaborators' changes."
+        if (syncState === "unrelated")
+            return "Your score isn't part of " + b + "'s history (it may be from another branch)."
+        if (syncState === "unknown")
+            return "Can't tell whether your score is the latest version of " + b + "."
+        if (syncState === "noScore") return "No score is open."
+        if (syncState === "otherProject")
+            return "The open score is from " + (scoreProjectName || "another project")
+                   + ", not " + currentProjectName + "."
+        if (syncState === "empty")
+            return b + " has no commits yet. Commit your score to save its first version."
+        if (syncState === "error") return syncError
+        return ""
+    }
+
+    function syncButtonText() {
+        if (syncState === "behind") return "Pull latest  ↓"
+        if (syncState === "otherProject") return "Open " + currentProjectName + "  →"
+        if (syncState === "unrelated" || syncState === "unknown" || syncState === "noScore")
+            return "Open latest version of " + currentBranch
+        return ""
     }
 
     function stashAndSwitch() {
@@ -1873,7 +2091,7 @@ MuseScore {
             return
         }
         var headHash = branch.headHash
-        requestBranchSwitch(branchName, function() { pullCommit(headHash, branchName) })
+        requestBranchSwitch(branchName, function() { pullCommit(headHash, branchName) }, true)
     }
 
     function failPull(message) {
@@ -2074,9 +2292,11 @@ MuseScore {
         pendingPullOriginalScore = null
         pendingPullBaselineScore = null
         pendingPullPhase = ""
+        rememberOpenScore(commitHash)
         currentScreen = "home"
         showScorePage()
         startBaselineExport()
+        refreshSyncStatus()
     }
 
     function startSession(body) {
@@ -2235,6 +2455,8 @@ MuseScore {
         currentBranch = "main"
         restoredStashBranch = ""
         syncedScoreXml = ""
+        forgetOpenScore()
+        syncState = ""
         firstCommitMessage = ""
         currentUserId = ""
         projectMembers = []
@@ -2963,6 +3185,7 @@ MuseScore {
                         else
                             loadCurrentCommit()
                         loadOpenPullRequests()
+                        refreshSyncStatus()
                     }
 
                     spacing: 12
@@ -3032,7 +3255,10 @@ MuseScore {
                                     MouseArea {
                                         anchors.fill: parent
                                         enabled: !commitLoading
-                                        onClicked: loadCurrentCommit()
+                                        onClicked: {
+                                            loadCurrentCommit()
+                                            refreshSyncStatus()
+                                        }
                                     }
                                 }
                             }
@@ -3117,18 +3343,66 @@ MuseScore {
                         }
                     }
 
+                    // SYNC STATUS: is the open score the branch's latest commit?
                     Rectangle {
+                        visible: syncState !== ""
                         width: parent.width
-                        height: 45
-
-                        color: themeAddBg
+                        height: syncBannerColumn.implicitHeight + 24
                         radius: 6
+                        color: syncState === "same" ? themeAddBg
+                             : syncState === "error" ? themeDelBg
+                             : (syncState === "behind" || syncState === "otherProject"
+                                || syncState === "unrelated") ? themeConfBg
+                             : themePrimaryTint
+                        border.color: syncState === "same" ? themeAdd
+                                    : syncState === "error" ? themeDel
+                                    : (syncState === "behind" || syncState === "otherProject"
+                                       || syncState === "unrelated") ? themeConf
+                                    : themePrimary
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: "✓  Your score is up to date."
-                            color: themeAdd
-                            font.pixelSize: 12
+                        Column {
+                            id: syncBannerColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 8
+
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
+                                font.pixelSize: 12
+                                font.bold: syncState === "same" || syncState === "behind"
+                                color: syncState === "same" ? themeAdd
+                                     : syncState === "error" ? themeDel
+                                     : (syncState === "behind" || syncState === "otherProject"
+                                        || syncState === "unrelated") ? themeConf
+                                     : themeInk2
+                                text: syncBannerText()
+                            }
+
+                            Button {
+                                visible: syncButtonText() !== ""
+                                width: parent.width
+                                height: 36
+                                text: pullBusy ? "Opening..." : syncButtonText()
+                                enabled: !pullBusy && !switchCheckBusy && stashPrompt === ""
+                                onClicked: pullLatest()
+                            }
+
+                            Text {
+                                visible: syncState === "error"
+                                text: "Try again"
+                                color: themeSecondary
+                                font.pixelSize: 12
+                                font.bold: true
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: refreshSyncStatus()
+                                }
+                            }
                         }
                     }
 
@@ -3886,7 +4160,10 @@ MuseScore {
                         height: 45
                         enabled: !pullBusy && selectedHistoryCommit !== null
                         onClicked: {
-                            pullCommit(selectedHistoryCommit.hash, currentBranch)
+                            // Same unsaved-changes check as switching branches.
+                            var hash = selectedHistoryCommit.hash
+                            var branch = currentBranch
+                            requestBranchSwitch(branch, function() { pullCommit(hash, branch) }, true)
                         }
                     }
 
@@ -5137,7 +5414,17 @@ MuseScore {
                             textFormat: Text.PlainText
                             font.pixelSize: 12
                             color: themeInk2
-                            text: stashPrompt === "leave"
+                            text: stashPrompt === "leave" && !stashPromptAllowSave
+                                  ? "The open score is from " + (scoreProjectName || "another project")
+                                    + ". Opening " + currentProjectName + " replaces it. If it has"
+                                    + " changes you want to keep, cancel, open that project, and"
+                                    + " commit or save them there first."
+                                  : stashPrompt === "leave" && stashTargetBranch === stashFromBranch
+                                  ? "Before opening the latest version of " + stashTargetBranch
+                                    + ", save your changes as unfinished work on " + stashFromBranch
+                                    + "? It stays on this computer and isn't uploaded. You can"
+                                    + " restore it later from the branch screen."
+                                  : stashPrompt === "leave"
                                   ? "Before switching to " + stashTargetBranch
                                     + ", save the open score as unfinished work on "
                                     + stashFromBranch + "? It stays on this computer and isn't"
@@ -5162,10 +5449,11 @@ MuseScore {
 
                         // LEAVE: save before switching?
                         Button {
-                            visible: stashPrompt === "leave"
+                            visible: stashPrompt === "leave" && stashPromptAllowSave
                             width: parent.width
                             height: 38
-                            text: stashBusy ? "Saving..." : "Save and switch"
+                            text: stashBusy ? "Saving..."
+                                  : (stashTargetBranch === stashFromBranch ? "Save and pull" : "Save and switch")
                             enabled: !stashBusy
                             onClicked: stashAndSwitch()
                         }
@@ -5174,7 +5462,9 @@ MuseScore {
                             visible: stashPrompt === "leave"
                             width: parent.width
                             height: 36
-                            text: "Switch without saving"
+                            text: !stashPromptAllowSave ? "Open without saving"
+                                  : (stashTargetBranch === stashFromBranch ? "Pull without saving"
+                                                                           : "Switch without saving")
                             enabled: !stashBusy
                             onClicked: continueBranchSwitch()
                         }
