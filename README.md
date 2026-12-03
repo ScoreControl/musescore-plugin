@@ -85,16 +85,19 @@ You can check or change this location in **Preferences → General → Folders �
 2. Open the **Plugins** menu and choose the ScoreControl plugin. Its menu entry comes from the plugin's menu path, so it may be listed as **GitHub**.
 
 ### 5. Common workflow
-1. Open any MuseScore file (it doesn't matter which since the plugin will create a fresh one)
-2. Log in to the plugin and open a project
-3. Hit the "Switch to a commit" button or "Switch to a branch" button to open up an editable file of that version
-4. Work on that file
-5. Hit commit to commit the file to the project
+1. Open your score in MuseScore Studio. If you are starting a new project (or editing a `.mscz` / unsaved score), save it once as an uncompressed `.mscx`: **File → Save As → Save to computer → Uncompressed MuseScore folder** (`.mscx`).
+2. Log in to the plugin and open a project.
+3. For an existing project, hit **"Switch to a commit"** or **"Switch to a branch"** to open an editable `.mscx` copy of that version (no need to Save As again).
+4. Work on the score.
+5. Hit **Commit** — the plugin automatically saves your `.mscx`, exports MusicXML, and uploads both to the project.
+
+> [!IMPORTANT]
+> **Save as `.mscx` for full diff & 3-way merge support:** MuseScore 4 plugins can only read plain-text files and cannot export `.mscz` directly. Keeping your score saved as an **Uncompressed MuseScore folder (`.mscx`)** lets the plugin upload native MuseScore metadata alongside MusicXML and enables automatic 3-way merging on pull requests. If your score is not saved as `.mscx`, commits still work but upload MusicXML only.
 
 To give it a keyboard shortcut, select it in **Home → Plugins** and choose **Edit shortcut**.
 
 > [!IMPORTANT]
-> For now, the plugin expects the ScoreControl backend at `http://localhost:3000`. Start it before you log in, or project features won't connect. See [Development setup](#development-setup).
+> The plugin connects to the live ScoreControl site at `https://scorecontrol.vercel.app`. To use a backend running on your own computer instead, see [Development setup](#development-setup).
 
 ---
 
@@ -111,9 +114,9 @@ To give it a keyboard shortcut, select it in **Home → Plugins** and choose **E
 | **Refresh** the current commit | Working |
 | **Score metadata** view: project, branch, commit, and message | Working |
 | **Project members**: list members, add users by username, change roles, remove members, or leave a project | Working |
-| **Commit changes**: exports native `.mscz`, runs the sync guard, uploads binary data atomically, and handles stale parents/forks | Working |
-| **Merge open pull requests**: fast-forward or merge commit, with conflict guidance and contract error handling | Working |
-| **Pull an older commit**: loads real branch history and downloads/restores the primary `.mscz` blob | Working |
+| **Commit changes**: exports MusicXML (plus native `.mscx` when the score is saved as an uncompressed `.mscx`), runs the sync guard, uploads atomically, and handles stale parents/forks | Working |
+| **Merge open pull requests**: fast-forward or 3-way merge commit, with conflict guidance and contract error handling | Working |
+| **Pull an older commit**: loads real branch history and downloads `.mscx` (falling back to primary MusicXML) | Working |
 | **Switch branch**: lists real branches and pulls the selected branch head | Working |
 | **Limited-access branches**: "request commit hashes" flow with sample data | UI only |
 
@@ -138,7 +141,6 @@ flowchart LR
 - **Sessions are not persisted by the plugin.** Supabase tokens remain in memory for password login, and project requests use the backend's HttpOnly session cookie.
 - **Password accounts only.** Accounts created with Google sign-in have no password, so they can't log in to the plugin yet.
 - **Project creation starts with an empty branch.** The first-commit message is kept in the plugin until score commits are implemented.
-- **Binary score I/O uses a helper process.** MSCZ commits require MuseScore 4.3+; Windows uses PowerShell, while Linux/macOS use the system `base64` command.
 - **Error messages are friendly.** Backend errors such as an expired session, an unreachable server, or a validation failure are turned into readable messages in the panel.
 
 ---
@@ -147,12 +149,12 @@ flowchart LR
 
 Planned work, following the team's plugin API contract:
 
-- [x] **Commit**: export the score to native `.mscz` and upload it with `POST /api/projects/:id/commits`
+- [x] **Commit**: export the score to MusicXML (plus `.mscx` when saved uncompressed) and upload it with `POST /api/projects/:id/commits`
 - [x] **Pre-commit guard**: call `GET /api/projects/:id/sync` and warn when someone else committed first
 - [x] **Auto-branching**: when a commit is out of date or made on an older version, ask for a branch name and commit there
 - [x] **Merge**: merge open pull requests and display contract-defined conflict outcomes
-- [x] **Pull**: load an older `.mscz` commit or branch head into the open score
-- [ ] **Automatic pull-request score merges** using native `.mscz` snapshots
+- [x] **Pull**: load an older commit or a branch head into the open score
+- [x] **Native `.mscx` snapshots** (when saved as an Uncompressed MuseScore folder) for MuseScore metadata diffs and automatic 3-way pull-request merges
 - [x] **Real history and branch lists** with backend pagination
 - [ ] **Score metadata embedded in the score file** (project, branch, commit hash, message)
 - [ ] **AI commit message suggestions** from `POST /api/projects/:id/commit-message-suggestions`
@@ -166,12 +168,12 @@ The whole plugin is one file, **`ScoreControlPlugin.qml`**. Its settings sit at 
 
 | Property | What it is |
 | --- | --- |
-| `apiBase` | Base URL of the ScoreControl backend (default `http://localhost:3000/api`) |
+| `serverOrigin` | The ScoreControl server (default `https://scorecontrol.vercel.app`; use `http://127.0.0.1:3000` for a local backend). `apiBase` and `apiOrigin` are built from it. |
 | `apiOrigin` | The `Origin` header sent with cookie requests; configure it to an origin allowed by the backend. |
 
 **To test locally:**
 
-1. Start the ScoreControl backend so it's listening on `localhost:3000`.
+1. To test against a local backend, start it on `localhost:3000` and set `serverOrigin` to `http://127.0.0.1:3000`.
 2. Install the plugin as described [above](#installing-the-plugin) (a symlink makes this painless).
 3. Restart MuseScore, open a score, and run the plugin.
 
@@ -201,7 +203,7 @@ Check that the `.qml` file is inside the plugins folder set in **Preferences →
 
 <br>
 
-The plugin can't reach `apiBase`. Start the backend on `localhost:3000`, or point `apiBase` at the right host, then log out and log in again.
+The plugin can't reach `apiBase`. Check your internet connection and that https://scorecontrol.vercel.app loads. If you're using a local backend, start it on `localhost:3000` and point `serverOrigin` at it, then log out and log in again.
 
 </details>
 
