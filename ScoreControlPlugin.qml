@@ -83,6 +83,10 @@ MuseScore {
     property var projectBranches: []
     property bool branchesLoading: false
     property string branchesError: ""
+    property bool createBranchFormOpen: false
+    property bool createBranchBusy: false
+    property string createBranchError: ""
+    property string createBranchInfo: ""
     property var historyCommits: []
     property bool historyLoading: false
     property string historyError: ""
@@ -1117,6 +1121,81 @@ MuseScore {
             var data = body.data || {}
             projectBranches = data.branches || []
         })
+    }
+
+    function canCreateBranch() {
+        return currentProjectRole === "OWNER" || currentProjectRole === "ADMIN"
+            || currentProjectRole === "EDITOR"
+    }
+
+    // Choices for "Start from": the open score's commit first (if any), then
+    // every branch head. Each entry is { label, hash, isCurrent }.
+    function branchStartOptions() {
+        var options = []
+        if (hasCommit && commitHash !== "")
+            options.push({ label: "This score (" + currentBranch + " @ "
+                                  + commitHash.substring(0, 7) + ")",
+                           hash: commitHash, isCurrent: true })
+        for (var i = 0; i < projectBranches.length; ++i) {
+            var b = projectBranches[i]
+            if (b.headHash)
+                options.push({ label: "Latest on " + b.name + " ("
+                                      + b.headHash.substring(0, 7) + ")",
+                               hash: b.headHash, isCurrent: false })
+        }
+        return options
+    }
+
+    // POST /api/projects/:id/branches (API contract, section 5). Min role: editor.
+    // Starting from the open score's commit switches to the new branch right
+    // away: the score's contents are already that commit, so nothing is pulled.
+    function createBranch(name, startOption) {
+        name = (name || "").trim()
+        createBranchError = ""
+        createBranchInfo = ""
+        if (!canCreateBranch()) {
+            createBranchError = "Only editors, admins, and owners can create branches."
+            return
+        }
+        if (!validBranchName(name)) {
+            createBranchError = "Branch names are 1-64 characters: letters, numbers, . _ - /."
+                    + " They can't start with / or ., end with / or .lock, or contain .. or //."
+            return
+        }
+        if (!startOption || !startOption.hash) {
+            createBranchError = "Commit something first: a new branch has to start from a commit."
+            return
+        }
+        createBranchBusy = true
+        apiRequest("POST", "/projects/" + encodeURIComponent(currentProjectId) + "/branches",
+            { name: name, fromHash: startOption.hash },
+            function(status, body) {
+                createBranchBusy = false
+                if (status === 201) {
+                    var data = body.data || {}
+                    var created = data.branch || { name: name }
+                    if (startOption.isCurrent) {
+                        currentBranch = created.name
+                        createBranchInfo = "Created " + created.name
+                                + " and switched to it. Your next commit goes there."
+                    } else {
+                        createBranchInfo = "Created " + created.name
+                                + ". Click it below to open it."
+                    }
+                    createBranchFormOpen = false
+                    loadProjectBranches()
+                    return
+                }
+                var e = body.error || {}
+                if (e.code === "BRANCH_EXISTS")
+                    createBranchError = "A branch named " + name + " already exists."
+                else if (e.code === "AMBIGUOUS_HASH")
+                    createBranchError = "That commit hash is ambiguous. Refresh and try again."
+                else if (status === 404)
+                    createBranchError = "That commit or project no longer exists. Refresh and try again."
+                else
+                    createBranchError = apiErrorText(status, body)
+            })
     }
 
     function loadBranchHistory(branchName, cursor) {
@@ -2892,7 +2971,12 @@ MuseScore {
             // BRANCH SCREEN
             Column {
                 visible: currentScreen === "branches"
-                onVisibleChanged: if (visible) loadProjectBranches()
+                onVisibleChanged: if (visible) {
+                    createBranchFormOpen = false
+                    createBranchError = ""
+                    createBranchInfo = ""
+                    loadProjectBranches()
+                }
 
                 anchors.fill: parent
                 anchors.margins: 20
@@ -2930,6 +3014,101 @@ MuseScore {
                     onClicked: loadProjectBranches()
                 }
 
+                Button {
+                    visible: canCreateBranch()
+                    text: createBranchFormOpen ? "Cancel new branch" : "＋ New branch"
+                    width: parent.width
+                    height: 38
+                    enabled: !createBranchBusy
+                    onClicked: {
+                        createBranchFormOpen = !createBranchFormOpen
+                        createBranchError = ""
+                        createBranchInfo = ""
+                        if (createBranchFormOpen) {
+                            newBranchNameField.text = ""
+                            newBranchNameField.forceActiveFocus()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: createBranchFormOpen
+                    width: parent.width
+                    height: createBranchForm.implicitHeight + 24
+                    color: "#f6f8fa"
+                    border.color: "#d0d7de"
+                    radius: 6
+
+                    Column {
+                        id: createBranchForm
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 6
+
+                        Text {
+                            text: "Branch name"
+                            font.bold: true
+                        }
+
+                        TextField {
+                            id: newBranchNameField
+                            width: parent.width
+                            placeholderText: "e.g. verse-2 or ryan/new-voicing"
+                            enabled: !createBranchBusy
+                            onAccepted: createBranch(text,
+                                branchStartCombo.model[branchStartCombo.currentIndex])
+                        }
+
+                        Text {
+                            text: "Start from"
+                            font.bold: true
+                        }
+
+                        ComboBox {
+                            id: branchStartCombo
+                            width: parent.width
+                            model: createBranchFormOpen ? branchStartOptions() : []
+                            textRole: "label"
+                            enabled: !createBranchBusy && count > 0
+                        }
+
+                        Text {
+                            visible: branchStartCombo.count === 0
+                            text: "This project has no commits yet. Commit first, then branch."
+                            color: "#57606a"
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
+
+                        Button {
+                            text: createBranchBusy ? "Creating..." : "Create branch"
+                            width: parent.width
+                            height: 36
+                            enabled: !createBranchBusy && branchStartCombo.count > 0
+                                     && newBranchNameField.text.trim() !== ""
+                            onClicked: createBranch(newBranchNameField.text,
+                                branchStartCombo.model[branchStartCombo.currentIndex])
+                        }
+                    }
+                }
+
+                Text {
+                    visible: createBranchError !== ""
+                    text: createBranchError
+                    color: "#cf222e"
+                    wrapMode: Text.WordWrap
+                    width: parent.width
+                }
+
+                Text {
+                    visible: createBranchInfo !== ""
+                    text: createBranchInfo
+                    color: "#1a7f37"
+                    wrapMode: Text.WordWrap
+                    width: parent.width
+                }
+
                 Text {
                     visible: branchesError !== ""
                     text: branchesError
@@ -2955,7 +3134,7 @@ MuseScore {
                 ListView {
                     id: branchesList
                     width: parent.width
-                    height: 430
+                    height: createBranchFormOpen ? 200 : 380
                     clip: true
                     spacing: 8
                     model: projectBranches
