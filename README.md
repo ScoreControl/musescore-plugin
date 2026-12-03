@@ -111,9 +111,9 @@ To give it a keyboard shortcut, select it in **Home → Plugins** and choose **E
 | **Refresh** the current commit | Working |
 | **Score metadata** view: project, branch, commit, and message | Working |
 | **Project members**: list members, add users by username, change roles, remove members, or leave a project | Working |
-| **Commit changes**: exports MusicXML, runs the sync guard, uploads atomically, and handles stale parents/forks | Working |
+| **Commit changes**: exports native `.mscz`, runs the sync guard, uploads binary data atomically, and handles stale parents/forks | Working |
 | **Merge open pull requests**: fast-forward or merge commit, with conflict guidance and contract error handling | Working |
-| **Pull an older commit**: loads real branch history and downloads the primary MusicXML blob | Working |
+| **Pull an older commit**: loads real branch history and downloads/restores the primary `.mscz` blob | Working |
 | **Switch branch**: lists real branches and pulls the selected branch head | Working |
 | **Limited-access branches**: "request commit hashes" flow with sample data | UI only |
 
@@ -138,6 +138,7 @@ flowchart LR
 - **Sessions are not persisted by the plugin.** Supabase tokens remain in memory for password login, and project requests use the backend's HttpOnly session cookie.
 - **Password accounts only.** Accounts created with Google sign-in have no password, so they can't log in to the plugin yet.
 - **Project creation starts with an empty branch.** The first-commit message is kept in the plugin until score commits are implemented.
+- **Binary score I/O uses a helper process.** MSCZ commits require MuseScore 4.3+; Windows uses PowerShell, while Linux/macOS use the system `base64` command.
 - **Error messages are friendly.** Backend errors such as an expired session, an unreachable server, or a validation failure are turned into readable messages in the panel.
 
 ---
@@ -146,12 +147,12 @@ flowchart LR
 
 Planned work, following the team's plugin API contract:
 
-- [x] **Commit**: export the score to MusicXML and upload it with `POST /api/projects/:id/commits`
+- [x] **Commit**: export the score to native `.mscz` and upload it with `POST /api/projects/:id/commits`
 - [x] **Pre-commit guard**: call `GET /api/projects/:id/sync` and warn when someone else committed first
 - [x] **Auto-branching**: when a commit is out of date or made on an older version, ask for a branch name and commit there
 - [x] **Merge**: merge open pull requests and display contract-defined conflict outcomes
-- [x] **Pull**: load an older commit or a branch head into the open score
-- [ ] **Native `.mscz` snapshots** for exact restores and automatic pull-request score merges
+- [x] **Pull**: load an older `.mscz` commit or branch head into the open score
+- [ ] **Automatic pull-request score merges** using native `.mscz` snapshots
 - [x] **Real history and branch lists** with backend pagination
 - [ ] **Score metadata embedded in the score file** (project, branch, commit hash, message)
 - [ ] **AI commit message suggestions** from `POST /api/projects/:id/commit-message-suggestions`

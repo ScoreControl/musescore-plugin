@@ -93,7 +93,8 @@ MuseScore {
     property string pendingCommitMessage: ""
     property string forkBranchName: ""
     property var pendingCommitMetadata: null
-    property string pendingCommitXml: ""
+    property string pendingCommitMsczBase64: ""
+    property string pendingCommitComparisonXml: ""
     property string pendingCommitKey: ""
     property var openPullRequests: []
     property bool pullRequestsLoading: false
@@ -159,6 +160,51 @@ MuseScore {
     FileIO {
         id: stashFileIO
     }
+
+    QProcess {
+        id: binaryReadProcess
+
+        onFinished: function(exitCode, exitStatus) {
+            binaryReadPending = false
+            binaryReadTimeoutTimer.stop()
+            if (!pendingExportCallback)
+                return
+            if (exitCode !== 0 || exitStatus !== QProcess.NormalExit) {
+                finishScoreExport(false, "", "",
+                    "The helper process could not read the exported .mscz file.")
+                return
+            }
+            var base64 = String(readAllStandardOutput()).replace(/\s/g, "")
+            if (!isCompleteMsczBase64(base64)) {
+                exportPollAttempts++
+                if (exportPollAttempts >= 150) {
+                    finishScoreExport(false, "", "",
+                        "MuseScore did not finish writing a valid .mscz archive within 30 seconds.")
+                    return
+                }
+                exportOutputTimer.start()
+                return
+            }
+            scoreFileIO.source = pendingComparisonPath
+            var musicXml = scoreFileIO.read()
+            if (!/<score-(partwise|timewise)\b/.test(musicXml)
+                    || !/<\/score-(partwise|timewise)\s*>/.test(musicXml)) {
+                finishScoreExport(false, "", "",
+                    "MuseScore did not write valid MusicXML for score comparison.")
+                return
+            }
+            finishScoreExport(true, base64, musicXml, "")
+        }
+
+        onErrorOccurred: function(error) {
+            binaryReadPending = false
+            binaryReadTimeoutTimer.stop()
+            if (pendingExportCallback)
+                finishScoreExport(false, "", "",
+                    "The helper process could not read the exported .mscz file.")
+        }
+    }
+
     property string stashPrompt: ""          // "", "leave" or "restore"
     property string stashFromBranch: ""
     property string stashTargetBranch: ""
@@ -168,9 +214,8 @@ MuseScore {
     property string stashError: ""
     property bool pendingPullKeepFile: false
     property bool pendingPullFromStash: false
-    // MusicXML of the open score as of the last commit, pull, or restore
-    // (encoding date removed). "" when unknown. Used to tell whether the
-    // score has changes worth saving before a branch switch.
+    // Normalized MusicXML of the open score as of the last commit, pull, or
+    // restore. Used only for change detection; commits use native MSCZ files.
     property string syncedScoreXml: ""
     property int baselineExportAttempts: 0
     property bool switchCheckBusy: false
@@ -225,8 +270,10 @@ MuseScore {
     }
 
     property string pendingExportPath: ""
+    property string pendingComparisonPath: ""
     property var pendingExportCallback: null
     property int exportPollAttempts: 0
+    property bool binaryReadPending: false
 
     Timer {
         id: mergeConflictTimer
@@ -247,6 +294,20 @@ MuseScore {
         interval: 200
         repeat: false
         onTriggered: pollScoreExportOutput()
+    }
+
+    Timer {
+        id: binaryReadTimeoutTimer
+        interval: 30000
+        repeat: false
+        onTriggered: {
+            if (!binaryReadPending)
+                return
+            binaryReadPending = false
+            binaryReadProcess.kill()
+            finishScoreExport(false, "", "",
+                "Reading the exported .mscz file timed out.")
+        }
     }
 
     Timer {
@@ -768,7 +829,7 @@ MuseScore {
             parentHash: parentHash !== "" ? parentHash : null,   // null for the first commit
             message: message,
             newBranch: null,
-            files: [ { field: "f0", path: scorePath, format: "MUSICXML", role: "primary" } ]
+            files: [ { field: "f0", path: scorePath, format: "MSCZ", role: "primary" } ]
         }
     }
 
@@ -796,83 +857,200 @@ MuseScore {
 
     function exportCurrentScoreForCommit(callback) {
         if (!scoreControlPlugin.curScore) {
-            callback(false, "", "There is no score open.")
+            callback(false, "", "", "There is no score open.")
             return
         }
         if (pendingExportCallback) {
-            callback(false, "", "A score export is already in progress.")
+            callback(false, "", "", "A score export is already in progress.")
             return
         }
         var pluginDir = Qt.resolvedUrl(".").toString()
                 .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
         if (!pluginDir) {
-            callback(false, "", "MuseScore could not determine the plugin folder.")
+            callback(false, "", "", "MuseScore could not determine the plugin folder.")
             return
         }
-        var path = pluginDir + "/scorecontrol-temp-" + Date.now() + ".musicxml"
-        scoreFileIO.source = path
-        pendingExportPath = path
+        var exportId = Date.now()
+        var msczPath = pluginDir + "/scorecontrol-temp-" + exportId + ".mscz"
+        var comparisonPath = pluginDir + "/scorecontrol-temp-" + exportId + ".musicxml"
+        pendingExportPath = msczPath
+        pendingComparisonPath = comparisonPath
         pendingExportCallback = callback
         exportPollAttempts = 0
-        var exported = scoreControlPlugin.writeScore(scoreControlPlugin.curScore, path, "musicxml")
+        var exported = scoreControlPlugin.writeScore(scoreControlPlugin.curScore, msczPath, "mscz")
         if (exported === false) {
-            finishScoreExport(false, "", "MuseScore could not export this score as MusicXML.")
+            finishScoreExport(false, "", "", "MuseScore could not export this score as .mscz.")
+            return
+        }
+        var comparisonExported = scoreControlPlugin.writeScore(
+                    scoreControlPlugin.curScore, comparisonPath, "musicxml")
+        if (comparisonExported === false) {
+            finishScoreExport(false, "", "",
+                "MuseScore could not export MusicXML for score change detection.")
             return
         }
         if (commitBusy)
-            commitStatus = "Waiting for MuseScore to write MusicXML..."
+            commitStatus = "Waiting for MuseScore to write the score..."
         // MuseScore queues the actual export for the next event-loop turn.
         // Defer file reads so the queued write can run before checking its output.
         exportOutputTimer.start()
     }
 
-    function finishScoreExport(ok, xml, error) {
+    function finishScoreExport(ok, msczBase64, comparisonXml, error) {
         exportOutputTimer.stop()
+        binaryReadTimeoutTimer.stop()
         var callback = pendingExportCallback
-        var path = pendingExportPath
         pendingExportCallback = null
+        var paths = [pendingExportPath, pendingComparisonPath]
         pendingExportPath = ""
-        if (ok && path !== "") {
-            scoreFileIO.source = path
-            if (!scoreFileIO.remove())
-                console.warn("Could not remove temporary MusicXML export: " + path)
+        pendingComparisonPath = ""
+        for (var i = 0; i < paths.length; ++i) {
+            scoreFileIO.source = paths[i]
+            if (paths[i] !== "" && scoreFileIO.exists() && !scoreFileIO.remove())
+                console.warn("Could not remove temporary score export: " + paths[i])
         }
         if (callback)
-            callback(ok, xml, error)
+            callback(ok, msczBase64, comparisonXml, error)
+    }
+
+    function encodeUtf16Base64(text) {
+        var bytes = ""
+        for (var i = 0; i < text.length; ++i) {
+            var code = text.charCodeAt(i)
+            bytes += String.fromCharCode(code & 255, code >> 8)
+        }
+        return Qt.btoa(bytes)
+    }
+
+    function readExportedMscz(path) {
+        if (typeof binaryReadProcess.startWithArgs !== "function") {
+            finishScoreExport(false, "", "",
+                "MSCZ uploads require MuseScore 4.3 or later for safe binary file access.")
+            return
+        }
+        var platform = Qt.platform.os
+        if (platform !== "windows" && platform !== "linux" && platform !== "osx") {
+            finishScoreExport(false, "", "",
+                "Safe .mscz uploads are not supported on this platform.")
+            return
+        }
+        binaryReadPending = true
+        try {
+            if (platform === "windows") {
+                var quotedPath = "'" + path.replace(/'/g, "''") + "'"
+                var script = "$ErrorActionPreference='Stop';[Console]::Out.Write("
+                           + "[Convert]::ToBase64String([IO.File]::ReadAllBytes("
+                           + quotedPath + ")))"
+                binaryReadProcess.startWithArgs("powershell.exe",
+                    ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+                     encodeUtf16Base64(script)])
+            } else {
+                binaryReadProcess.startWithArgs("base64", [path])
+            }
+        } catch (e) {
+            binaryReadPending = false
+            finishScoreExport(false, "", "",
+                "The helper process could not read the exported .mscz file.")
+            return
+        }
+        binaryReadTimeoutTimer.start()
+    }
+
+    function isCompleteMsczBase64(base64) {
+        if (!base64 || base64.length < 32)
+            return false
+        var bytes
+        try {
+            bytes = Qt.atob(base64)
+        } catch (e) {
+            return false
+        }
+        if (bytes.length < 22 || bytes.substr(0, 4) !== "PK\u0003\u0004")
+            return false
+        var searchStart = Math.max(0, bytes.length - 65557)
+        for (var i = bytes.length - 22; i >= searchStart; --i) {
+            if (bytes.substr(i, 4) !== "PK\u0005\u0006")
+                continue
+            var commentLength = bytes.charCodeAt(i + 20)
+                             | (bytes.charCodeAt(i + 21) << 8)
+            if (i + 22 + commentLength === bytes.length)
+                return true
+        }
+        return false
     }
 
     function pollScoreExportOutput() {
         if (pendingExportPath === "" || !pendingExportCallback)
             return
-        scoreFileIO.source = pendingExportPath
+        scoreFileIO.source = pendingComparisonPath
         if (scoreFileIO.exists()
                 && (exportPollAttempts === 0 || exportPollAttempts % 5 === 0)) {
             var xml = scoreFileIO.read()
             var rootMatch = xml.match(/<score-(partwise|timewise)\b/)
             const closedRoot = /<\/score-(partwise|timewise)\s*>/.test(xml)
             if (rootMatch && closedRoot) {
-                finishScoreExport(true, xml, "")
-                return
+                scoreFileIO.source = pendingExportPath
+                if (scoreFileIO.exists()) {
+                    readExportedMscz(pendingExportPath)
+                    return
+                }
             }
         }
         exportPollAttempts++
         if (exportPollAttempts >= 150) {
-            finishScoreExport(false, "", "MuseScore did not finish writing valid MusicXML within 30 seconds.")
+            finishScoreExport(false, "", "",
+                "MuseScore did not finish writing valid score files within 30 seconds.")
             return
         }
         exportOutputTimer.start()
     }
 
-    function sendCommitRequest(metadata, xml, idempotencyKey, callback) {
+    function asciiBytes(text) {
+        var bytes = new Uint8Array(text.length)
+        for (var i = 0; i < text.length; ++i)
+            bytes[i] = text.charCodeAt(i)
+        return bytes
+    }
+
+    function msczBase64ToBytes(base64) {
+        var binary = Qt.atob(base64)
+        var bytes = new Uint8Array(binary.length)
+        for (var i = 0; i < binary.length; ++i)
+            bytes[i] = binary.charCodeAt(i)
+        return bytes
+    }
+
+    function buildCommitMultipartBody(metadata, msczBase64, boundary) {
+        var json = JSON.stringify(metadata).replace(/[^\x00-\x7f]/g, function(character) {
+            return "\\u" + ("0000" + character.charCodeAt(0).toString(16)).slice(-4)
+        })
+        var prefix = "--" + boundary + "\r\n"
+                   + "Content-Disposition: form-data; name=\"metadata\"\r\n\r\n"
+                   + json + "\r\n"
+                   + "--" + boundary + "\r\n"
+                   + "Content-Disposition: form-data; name=\"f0\"; filename=\"sonata.mscz\"\r\n"
+                   + "Content-Type: application/octet-stream\r\n\r\n"
+        var suffix = "\r\n--" + boundary + "--\r\n"
+        var prefixBytes = asciiBytes(prefix)
+        var scoreBytes = msczBase64ToBytes(msczBase64)
+        var suffixBytes = asciiBytes(suffix)
+        var body = new Uint8Array(prefixBytes.length + scoreBytes.length + suffixBytes.length)
+        body.set(prefixBytes, 0)
+        body.set(scoreBytes, prefixBytes.length)
+        body.set(suffixBytes, prefixBytes.length + scoreBytes.length)
+        return body.buffer
+    }
+
+    function sendCommitRequest(metadata, msczBase64, idempotencyKey, callback) {
         var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
-        var body = "--" + boundary + "\r\n"
-                 + "Content-Disposition: form-data; name=\"metadata\"\r\n\r\n"
-                 + JSON.stringify(metadata) + "\r\n"
-                 + "--" + boundary + "\r\n"
-                 + "Content-Disposition: form-data; name=\"f0\"; filename=\"sonata.musicxml\"\r\n"
-                 + "Content-Type: application/vnd.recordare.musicxml+xml\r\n\r\n"
-                 + xml + "\r\n"
-                 + "--" + boundary + "--\r\n"
+        var body
+        try {
+            body = buildCommitMultipartBody(metadata, msczBase64, boundary)
+        } catch (e) {
+            callback(0, { error: { code: "UPLOAD_FAILED",
+                                  message: "The .mscz upload could not be prepared as binary data." } })
+            return
+        }
 
         var xhr = new XMLHttpRequest()
         var handled = false
@@ -919,14 +1097,20 @@ MuseScore {
         xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
         if (accessToken !== "")
             xhr.setRequestHeader("Authorization", "Bearer " + accessToken)
-        xhr.send(body)
+        try {
+            xhr.send(body)
+        } catch (e) {
+            finish(0, { error: { code: "UPLOAD_FAILED",
+                                 message: "MuseScore could not send the binary .mscz upload." } })
+        }
     }
 
-    function commitWithMetadata(metadata, xml, idempotencyKey) {
+    function commitWithMetadata(metadata, msczBase64, comparisonXml, idempotencyKey) {
         pendingCommitMetadata = metadata
-        pendingCommitXml = xml
+        pendingCommitMsczBase64 = msczBase64
+        pendingCommitComparisonXml = comparisonXml
         pendingCommitKey = idempotencyKey
-        sendCommitRequest(metadata, xml, idempotencyKey, function(status, body) {
+        sendCommitRequest(metadata, msczBase64, idempotencyKey, function(status, body) {
             commitBusy = false
             if (status === 201) {
                 var data = body.data || {}
@@ -936,7 +1120,7 @@ MuseScore {
                 commitError = ""
                 newCommitMessage.text = ""
                 newCommitDescription.text = ""
-                syncedScoreXml = normalizeScoreXml(xml)
+                syncedScoreXml = normalizeScoreXml(comparisonXml)
                 if (b.name)
                     currentBranch = b.name
                 rememberOpenScore(c.hash || "")
@@ -1006,7 +1190,7 @@ MuseScore {
 
     function exportPendingCommit() {
         var message = pendingCommitMessage
-        exportCurrentScoreForCommit(function(ok, xml, exportError) {
+        exportCurrentScoreForCommit(function(ok, msczBase64, comparisonXml, exportError) {
             if (!ok) {
                 commitBusy = false
                 commitStatus = ""
@@ -1014,7 +1198,7 @@ MuseScore {
                 return
             }
             commitStatus = "Checking branch status..."
-            var scorePath = "sonata.musicxml"
+            var scorePath = "sonata.mscz"
             // Parent = the commit the open score came from, when the plugin knows it;
             // otherwise the branch's latest (the old behavior).
             var localHash = (trackedScoreIsOpen() && scoreProjectId === currentProjectId
@@ -1061,16 +1245,16 @@ MuseScore {
                     message: message,
                     newBranch: newBranch,
                     files: [ { field: "f0", path: scorePath,
-                               format: "MUSICXML", role: "primary" } ]
+                               format: "MSCZ", role: "primary" } ]
                 }
                 commitStatus = "Uploading..."
-                commitWithMetadata(metadata, xml, newIdempotencyKey())
+                commitWithMetadata(metadata, msczBase64, comparisonXml, newIdempotencyKey())
             })
         })
     }
 
     function retryCommitOnNewBranch() {
-        if (!pendingCommitMetadata || pendingCommitXml === "") {
+        if (!pendingCommitMetadata || pendingCommitMsczBase64 === "") {
             commitError = "No failed commit is ready to retry."
             return
         }
@@ -1088,7 +1272,8 @@ MuseScore {
         commitBusy = true
         commitError = ""
         commitStatus = "Uploading fork..."
-        commitWithMetadata(metadata, pendingCommitXml, newIdempotencyKey())
+        commitWithMetadata(metadata, pendingCommitMsczBase64,
+                           pendingCommitComparisonXml, newIdempotencyKey())
     }
 
     function loadOpenPullRequests(callback) {
@@ -1627,10 +1812,9 @@ MuseScore {
     // ------------------------------------------------------------------
     // LOCAL STASH: unfinished work saved on this computer, one per branch.
     // Files live in the plugin folder:
-    //   scorecontrol-stash-<project id>-<branch>.musicxml   the score
+    //   scorecontrol-stash-<project id>-<branch>.mscz.b64   the compressed score
     //   scorecontrol-stash-<project id>-<branch>.json       which commit it was based on
-    // MusicXML, not .mscz: MuseScore 4 plugins can only export (writeScore),
-    // and .mscz isn't an export format. Commits are MusicXML too.
+    // The score is base64 text locally; uploads and restored files use raw MSCZ bytes.
     // Nothing is uploaded. A stash is deleted once you commit the restored work.
     // ------------------------------------------------------------------
     function pluginFolder() {
@@ -1650,8 +1834,10 @@ MuseScore {
         if (currentProjectId === "" || !branch)
             return null
         var base = stashBase(branch)
+        stashFileIO.source = base + ".mscz.b64"
+        var hasMscz = stashFileIO.exists()
         stashFileIO.source = base + ".musicxml"
-        if (!stashFileIO.exists())
+        if (!hasMscz && !stashFileIO.exists())
             return null
         stashFileIO.source = base + ".json"
         if (!stashFileIO.exists())
@@ -1675,7 +1861,7 @@ MuseScore {
         if (currentProjectId === "" || !branch)
             return
         var base = stashBase(branch)
-        var paths = [base + ".musicxml", base + ".json"]
+        var paths = [base + ".mscz.b64", base + ".musicxml", base + ".json"]
         for (var i = 0; i < paths.length; ++i) {
             stashFileIO.source = paths[i]
             if (stashFileIO.exists() && !stashFileIO.remove())
@@ -1767,9 +1953,9 @@ MuseScore {
                 baselineExportTimer.start()
             return
         }
-        exportCurrentScoreForCommit(function(ok, xml) {
+        exportCurrentScoreForCommit(function(ok, msczBase64, comparisonXml) {
             if (ok)
-                syncedScoreXml = normalizeScoreXml(xml)
+                syncedScoreXml = normalizeScoreXml(comparisonXml)
         })
     }
 
@@ -1779,9 +1965,10 @@ MuseScore {
             stashPrompt = "leave"   // can't check right now; ask to be safe
             return
         }
-        exportCurrentScoreForCommit(function(ok, xml) {
+        exportCurrentScoreForCommit(function(ok, msczBase64, comparisonXml) {
             switchCheckBusy = false
-            if (ok && syncedScoreXml !== "" && normalizeScoreXml(xml) === syncedScoreXml) {
+            if (ok && syncedScoreXml !== ""
+                    && normalizeScoreXml(comparisonXml) === syncedScoreXml) {
                 continueBranchSwitch()   // nothing changed since the last commit or pull
                 return
             }
@@ -1991,9 +2178,8 @@ MuseScore {
         stashExportTimer.start()
     }
 
-    // Saves the open score as this branch's stash. Uses the same export as
-    // committing (exportCurrentScoreForCommit), then copies the MusicXML text
-    // into the stash file.
+    // Saves the open score as this branch's stash using the same native export
+    // as committing. The local stash stores base64 so FileIO only handles text.
     function saveStash(branch, callback) {
         if (!scoreControlPlugin.curScore) {
             callback(false, "There is no score open.")
@@ -2008,16 +2194,16 @@ MuseScore {
             message: hasCommit ? commitMessage : "",
             savedAt: new Date().toISOString()
         }
-        exportCurrentScoreForCommit(function(ok, xml, exportError) {
+        exportCurrentScoreForCommit(function(ok, msczBase64, comparisonXml, exportError) {
             if (!ok) {
                 callback(false, exportError)
                 return
             }
             var base = stashBase(branch)
-            stashFileIO.source = base + ".musicxml"
-            if (!stashFileIO.write(xml)) {
-                console.warn("Could not write stash file: " + base + ".musicxml")
-                callback(false, "Couldn't write the saved work to " + base + ".musicxml.")
+            stashFileIO.source = base + ".mscz.b64"
+            if (!stashFileIO.write(msczBase64)) {
+                console.warn("Could not write stash file: " + base + ".mscz.b64")
+                callback(false, "Couldn't write the saved work to " + base + ".mscz.b64.")
                 return
             }
             stashFileIO.source = base + ".json"
@@ -2038,17 +2224,30 @@ MuseScore {
         stashPrompt = ""
         stashContinue = null
         stashTargetInfo = null
-        stashFileIO.source = stashBase(branch) + ".musicxml"
-        var xml = stashFileIO.exists() ? stashFileIO.read() : ""
-        if (xml === "") {
-            failPull("Couldn't read your saved work for " + branch + ".")
-            return
-        }
-        var openPath = pluginFolder() + "/" + pullFileName("MUSICXML")
-        scoreFileIO.source = openPath
-        if (!scoreFileIO.write(xml)) {
-            failPull("Couldn't prepare your saved work for opening.")
-            return
+        var base = stashBase(branch)
+        stashFileIO.source = base + ".mscz.b64"
+        var msczBase64 = stashFileIO.exists() ? stashFileIO.read().trim() : ""
+        var openPath = ""
+        if (isCompleteMsczBase64(msczBase64)) {
+            openPath = pluginFolder() + "/" + pullFileName("MSCZ")
+            scoreFileIO.source = openPath
+            if (!scoreFileIO.writeBinary(Qt.atob(msczBase64))) {
+                failPull("Couldn't prepare your saved work for opening.")
+                return
+            }
+        } else {
+            stashFileIO.source = base + ".musicxml"
+            var xml = stashFileIO.exists() ? stashFileIO.read() : ""
+            if (xml === "") {
+                failPull("Couldn't read your saved work for " + branch + ".")
+                return
+            }
+            openPath = pluginFolder() + "/" + pullFileName("MUSICXML")
+            scoreFileIO.source = openPath
+            if (!scoreFileIO.write(xml)) {
+                failPull("Couldn't prepare your saved work for opening.")
+                return
+            }
         }
         pendingPullFromStash = true
         pendingPullDoneText = "Restored your unfinished work on " + branch + "."
@@ -2072,7 +2271,8 @@ MuseScore {
         var name = (currentProjectName || "").replace(/[\\\/:*?"<>|]+/g, "_").trim()
         if (name === "" || name.charAt(0) === ".")
             name = "score"
-        return name + (format === "MSCZ" ? ".mscz" : ".musicxml")
+        return name + (String(format || "").toUpperCase() === "MSCZ"
+                       ? ".mscz" : ".musicxml")
     }
 
     function openBranchCommit(branchName) {
@@ -2154,13 +2354,18 @@ MuseScore {
                             return
                         }
                         var data = blobBody.data || {}
-                        var base64 = data.base64 || ""
+                        var base64 = String(data.base64 || "").replace(/\s/g, "")
                         if (base64 === "") {
                             failPull("The server returned an empty score blob.")
                             return
                         }
-                        var xml = Qt.atob(base64)
-                        if (!xml) {
+                        var isMscz = String(primary.format || "").toUpperCase() === "MSCZ"
+                        if (isMscz && !isCompleteMsczBase64(base64)) {
+                            failPull("The downloaded .mscz archive is incomplete or invalid.")
+                            return
+                        }
+                        var scoreData = Qt.atob(base64)
+                        if (!scoreData) {
                             failPull("The downloaded score could not be decoded.")
                             return
                         }
@@ -2168,7 +2373,8 @@ MuseScore {
                                 .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
                                 + "/" + pullFileName(primary.format)
                         scoreFileIO.source = tempPath
-                        var wrote = scoreFileIO.write(xml)
+                        var wrote = isMscz ? scoreFileIO.writeBinary(scoreData)
+                                           : scoreFileIO.write(scoreData)
                         if (!wrote) {
                             failPull("MuseScore could not write the downloaded score.")
                             return
@@ -2189,7 +2395,7 @@ MuseScore {
 
         if (pendingPullOriginalScore) {
             pendingPullPhase = "closing"
-            // MuseScore marks opened MusicXML as modified, so it may ask to save.
+            // MuseScore marks opened scores as modified, so it may ask to save.
             pullStatus = "If MuseScore asks to save the old score, choose \"Don't save\":"
                        + " ScoreControl already has your committed or saved work."
             scoreControlPlugin.closeScore(pendingPullOriginalScore)
@@ -4999,7 +5205,7 @@ MuseScore {
                                   ? "The score itself didn't change."
                                   : "A bar-by-bar comparison isn't available for this pull request"
                                     + " (the engine is off or slow, the branches share no history,"
-                                    + " or the files aren't plain MusicXML)."
+                                    + " or the score files aren't readable by the diff engine)."
                         }
 
                         Text {
