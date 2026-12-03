@@ -1,0 +1,4 @@
+# ScoreControl local files (made by the plugin, per computer)
+scorecontrol-stash-*
+scorecontrol-temp-*.musicxml
+scorecontrol-pull-*
