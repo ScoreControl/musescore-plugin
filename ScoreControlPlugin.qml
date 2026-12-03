@@ -87,6 +87,27 @@ MuseScore {
     property bool createBranchBusy: false
     property string createBranchError: ""
     property string createBranchInfo: ""
+    property string currentProjectDefaultBranch: "main"
+    property bool showArchivedBranches: false
+    property string confirmArchiveBranch: ""
+    property string branchActionBusy: ""
+    // PULL REQUEST SCREENS
+    property var pullsList: []
+    property bool pullsLoading: false
+    property string pullsError: ""
+    property string pullsFilter: "open"
+    property bool createPullFormOpen: false
+    property bool createPullBusy: false
+    property string createPullError: ""
+    property int currentPullNumber: 0
+    property var currentPull: null
+    property bool pullDetailLoading: false
+    property string pullDetailError: ""
+    property var pullChanges: null
+    property bool pullChangesLoading: false
+    property string pullChangesError: ""
+    property bool pullUpdateBusy: false
+    property int mergePollAttempts: 0
     property var historyCommits: []
     property bool historyLoading: false
     property string historyError: ""
@@ -405,6 +426,7 @@ MuseScore {
         currentProjectSlug = p.slug || ""
         currentProjectRole = String(p.role || p.memberRole || "").toUpperCase()
         currentBranch = p.defaultBranch || (p.head && p.head.name) || "main"
+        currentProjectDefaultBranch = p.defaultBranch || "main"
         firstCommitMessage = ""
         clearCommit()
         currentScreen = "home"   // the Home screen loads the commit when it opens
@@ -444,6 +466,7 @@ MuseScore {
             currentProjectRole = "OWNER"
             currentBranch = (data.branch && data.branch.name) ? data.branch.name
                           : (p.defaultBranch || "main")
+            currentProjectDefaultBranch = p.defaultBranch || currentBranch
             // Save the commit message for the project's first commit.
             firstCommitMessage = commitMessageField.text.trim()
             resetCreateProjectForm()
@@ -935,60 +958,183 @@ MuseScore {
         })
     }
 
-    function createPullRequest(title, source, target) {
+    function canEditPulls() {
+        return currentProjectRole === "OWNER" || currentProjectRole === "ADMIN"
+            || currentProjectRole === "EDITOR"
+    }
+
+    function pullsPath(number) {
+        return "/projects/" + encodeURIComponent(currentProjectId) + "/pulls"
+             + (number ? "/" + encodeURIComponent(number) : "")
+    }
+
+    function branchNameList() {
+        var names = []
+        for (var i = 0; i < projectBranches.length; ++i)
+            if (!projectBranches[i].archived)
+                names.push(projectBranches[i].name)
+        return names
+    }
+
+    // GET /api/projects/:id/pulls?status=open|merged|closed|all
+    function loadPullRequests() {
+        if (!backendLoggedIn || currentProjectId === "")
+            return
+        pullsLoading = true
+        pullsError = ""
+        apiRequest("GET", pullsPath() + "?status=" + encodeURIComponent(pullsFilter), null,
+            function(status, body) {
+                pullsLoading = false
+                if (status !== 200) {
+                    pullsList = []
+                    pullsError = apiErrorText(status, body)
+                    return
+                }
+                pullsList = (body.data && body.data.pullRequests) || []
+            })
+    }
+
+    function openPullDetail(number) {
+        currentPullNumber = number
+        currentPull = null
+        pullChanges = null
+        pullDetailError = ""
+        pullChangesError = ""
+        mergeStatus = ""
+        mergeConflicts = []
+        currentScreen = "pullDetail"
+        loadPullDetail(number)
+        loadPullChanges(number)
+    }
+
+    // GET /api/projects/:id/pulls/:number
+    function loadPullDetail(number) {
+        if (!number)
+            return
+        pullDetailLoading = true
+        pullDetailError = ""
+        apiRequest("GET", pullsPath(number), null, function(status, body) {
+            pullDetailLoading = false
+            if (status !== 200) {
+                pullDetailError = apiErrorText(status, body)
+                return
+            }
+            currentPull = (body.data && body.data.pullRequest) || null
+            mergeConflicts = (currentPull && currentPull.conflicts) || []
+            startConflictNotePolling(number)
+        })
+    }
+
+    // GET /api/projects/:id/pulls/:number/changes: the diff of the source branch.
+    function loadPullChanges(number) {
+        if (!number)
+            return
+        pullChangesLoading = true
+        pullChangesError = ""
+        apiRequest("GET", pullsPath(number) + "/changes", null, function(status, body) {
+            pullChangesLoading = false
+            if (status !== 200) {
+                pullChanges = null
+                var e = body.error || {}
+                pullChangesError = e.code === "RATE_LIMITED"
+                    ? "Too many diff requests. Wait a moment and press Refresh."
+                    : apiErrorText(status, body)
+                return
+            }
+            pullChanges = body.data || null
+        })
+    }
+
+    // POST /api/projects/:id/pulls. Opens the new pull request's screen on success.
+    function createPullRequest(title, description, source, target) {
         title = (title || "").trim()
+        description = (description || "").trim()
         source = (source || "").trim()
         target = (target || "").trim()
+        createPullError = ""
         if (title === "" || source === "" || target === "") {
-            mergeStatus = "Enter a title, source branch, and target branch."
+            createPullError = "Enter a title and pick both branches."
             return
         }
-        mergeBusy = true
-        mergeStatus = "Opening pull request..."
-        mergeConflicts = []
-        apiRequest("POST", "/projects/" + encodeURIComponent(currentProjectId) + "/pulls",
-            { title: title, description: null, source: source, target: target },
+        if (source === target) {
+            createPullError = "Pick two different branches."
+            return
+        }
+        createPullBusy = true
+        apiRequest("POST", pullsPath(),
+            { title: title, description: description !== "" ? description : null,
+              source: source, target: target },
             function(status, body) {
-                mergeBusy = false
+                createPullBusy = false
                 if (status === 201) {
-                    mergeStatus = "Pull request opened."
+                    var pr = (body.data && body.data.pullRequest) || {}
+                    createPullFormOpen = false
                     loadOpenPullRequests()
+                    if (pr.number)
+                        openPullDetail(pr.number)
+                    else
+                        loadPullRequests()
                     return
                 }
                 var e = body.error || {}
-                if (status === 409 && e.code === "PR_EXISTS"
-                        && e.details && e.details.number)
-                    mergeStatus = "A pull request already exists: #" + e.details.number
+                if (e.code === "PR_EXISTS" && e.details && e.details.number)
+                    createPullError = "Pull request #" + e.details.number
+                            + " already proposes " + source + " into " + target + "."
                 else
-                    mergeStatus = apiErrorText(status, body)
+                    createPullError = apiErrorText(status, body)
             })
+    }
+
+    // PATCH /api/projects/:id/pulls/:number with { status: "closed" | "open" }
+    function setPullStatus(number, newStatus) {
+        pullUpdateBusy = true
+        mergeStatus = ""
+        apiRequest("PATCH", pullsPath(number), { status: newStatus }, function(status, body) {
+            pullUpdateBusy = false
+            if (status !== 200) {
+                mergeStatus = apiErrorText(status, body)
+                return
+            }
+            currentPull = (body.data && body.data.pullRequest) || currentPull
+            mergeConflicts = (currentPull && currentPull.conflicts) || []
+            loadOpenPullRequests()
+        })
+    }
+
+    // Claude's conflict notes arrive a few seconds after a merge attempt.
+    // Poll for about a minute, then stop (notes stay empty without an API key).
+    function startConflictNotePolling(number) {
+        mergePollNumber = number
+        mergePollAttempts = 0
+        if (conflictNotesPending())
+            mergeConflictTimer.restart()
+    }
+
+    function conflictNotesPending() {
+        for (var i = 0; i < mergeConflicts.length; ++i)
+            if (!mergeConflicts[i].note)
+                return true
+        return false
     }
 
     function pollMergePullRequest(number) {
-        if (!number)
+        if (!number || currentScreen !== "pullDetail" || number !== currentPullNumber)
             return
-        apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
-                   + "/pulls/" + encodeURIComponent(number), null,
-            function(status, body) {
-                if (status !== 200)
-                    return
-                var data = body.data || {}
-                var pr = data.pullRequest || data
-                if (pr.conflicts) {
-                    mergeConflicts = pr.conflicts
-                }
-                if (mergeConflicts.length > 0) {
-                    var hasPendingNotes = false
-                    for (var i = 0; i < mergeConflicts.length; ++i) {
-                        if (!mergeConflicts[i].note)
-                            hasPendingNotes = true
-                    }
-                    if (hasPendingNotes)
-                        mergeConflictTimer.restart()
-                }
-            })
+        apiRequest("GET", pullsPath(number), null, function(status, body) {
+            if (status !== 200)
+                return
+            var pr = (body.data && body.data.pullRequest) || null
+            if (!pr)
+                return
+            currentPull = pr
+            mergeConflicts = pr.conflicts || []
+            mergePollAttempts++
+            if (conflictNotesPending() && mergePollAttempts < 24)
+                mergeConflictTimer.restart()
+        })
     }
 
+    // POST /api/projects/:id/pulls/:number/merge (no body)
     function mergePullRequest(number) {
         if (!number) {
             mergeStatus = "No pull request selected."
@@ -997,44 +1143,72 @@ MuseScore {
         mergeBusy = true
         mergeStatus = "Merging pull request #" + number + "..."
         mergeConflicts = []
-        apiRequest("POST", "/projects/" + encodeURIComponent(currentProjectId)
-                   + "/pulls/" + encodeURIComponent(number) + "/merge", null,
-            function(status, body) {
-                mergeBusy = false
-                var e = body.error || {}
-                var code = e.code || ""
-                if (status === 200) {
-                    var data = body.data || {}
-                    mergeStatus = data.fastForward
-                        ? "Fast-forward completed."
-                        : "Merge commit created."
-                    mergeConflicts = []
-                    loadOpenPullRequests()
-                    loadCurrentCommit()
-                    return
-                }
-                if (status === 422 && code === "NO_CHANGES") {
-                    mergeStatus = "The source has nothing new to merge."
-                } else if (status === 409 && code === "MERGE_CONFLICTS") {
-                    mergeConflicts = (e.details && e.details.conflicts)
-                        ? e.details.conflicts : []
-                    mergeStatus = "Merge conflicts found. Resolve them in MuseScore,"
-                            + " commit to the source branch, then merge again."
-                    mergePollNumber = number
-                    mergeConflictTimer.restart()
-                } else if (status === 409 && code === "NEEDS_MANUAL_MERGE") {
-                    mergeStatus = "This merge needs to be resolved manually in MuseScore."
-                            + " Commit the resolved source branch, then merge again."
-                } else if (status === 409 && code === "STALE_PARENT") {
-                    mergeStatus = "A branch moved during the merge. Try merging again."
-                } else if (status === 503) {
-                    mergeStatus = "The merge service is temporarily unavailable. Try again."
-                } else if (status === 500) {
-                    mergeStatus = apiErrorText(status, body)
-                } else {
-                    mergeStatus = apiErrorText(status, body)
-                }
-            })
+        apiRequest("POST", pullsPath(number) + "/merge", null, function(status, body) {
+            mergeBusy = false
+            var e = body.error || {}
+            var code = e.code || ""
+            if (status === 200) {
+                var data = body.data || {}
+                if (data.pullRequest)
+                    currentPull = data.pullRequest
+                var c = data.commit || {}
+                mergeStatus = (data.fastForward ? "Fast-forward completed" : "Merge commit created")
+                        + (c.shortHash ? " (" + c.shortHash + ")" : "") + "."
+                mergeConflicts = []
+                loadOpenPullRequests()
+                loadCurrentCommit()
+                return
+            }
+            if (status === 422 && code === "NO_CHANGES") {
+                mergeStatus = "The source branch has nothing new to merge."
+            } else if (status === 409 && code === "MERGE_CONFLICTS") {
+                mergeConflicts = (e.details && e.details.conflicts) ? e.details.conflicts : []
+                mergeStatus = mergeConflicts.length + " conflict"
+                        + (mergeConflicts.length === 1 ? "" : "s")
+                        + ". To fix: open the source branch, merge the target into it by hand"
+                        + " in MuseScore, commit, then merge again."
+                startConflictNotePolling(number)
+            } else if (status === 409 && code === "NEEDS_MANUAL_MERGE") {
+                mergeStatus = "This can't be merged automatically. "
+                        + (e.message ? e.message + " " : "")
+                        + "Merge the target into the source branch by hand in MuseScore,"
+                        + " commit to the source branch, then merge again."
+            } else if (status === 409 && code === "STALE_PARENT") {
+                mergeStatus = "A branch moved during the merge. Try merging again."
+            } else if (status === 503) {
+                mergeStatus = "The merge service is temporarily unavailable. Try again."
+            } else {
+                mergeStatus = apiErrorText(status, body)
+            }
+            if (currentScreen === "pullDetail" && code !== "MERGE_CONFLICTS")
+                loadPullDetail(number)
+        })
+    }
+
+    function pullStateColor(state) {
+        return state === "open" ? "#1a7f37" : (state === "merged" ? "#8250df" : "#cf222e")
+    }
+
+    function describeScoreChange(c) {
+        var where = []
+        if (c.measure) where.push("Bar " + c.measure)
+        if (c.partName) where.push(c.partName)
+        else if (c.staff) where.push("Staff " + c.staff)
+        if (c.beat) where.push("beat " + c.beat)
+        var change = c.before && c.after ? c.before + "  →  " + c.after
+                   : (c.after ? "added " + c.after : (c.before ? "removed " + c.before : ""))
+        return (where.length ? where.join(", ") + ": " : "") + c.kind
+             + (change !== "" ? "\n" + change : "")
+    }
+
+    function describeFileChanges(files) {
+        if (!files)
+            return ""
+        var lines = []
+        for (var i = 0; i < files.added.length; ++i) lines.push("+ " + files.added[i])
+        for (var j = 0; j < files.removed.length; ++j) lines.push("− " + files.removed[j])
+        for (var k = 0; k < files.changed.length; ++k) lines.push("~ " + files.changed[k])
+        return lines.length ? lines.join("\n") : "No file changes."
     }
 
     // Message for the next commit: the one typed on Create Project if this
@@ -1111,7 +1285,8 @@ MuseScore {
         branchesLoading = true
         branchesError = ""
         apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
-                   + "/branches", null, function(status, body) {
+                   + "/branches" + (showArchivedBranches ? "?includeArchived=1" : ""),
+                   null, function(status, body) {
             branchesLoading = false
             if (status !== 200) {
                 projectBranches = []
@@ -1138,7 +1313,7 @@ MuseScore {
                            hash: commitHash, isCurrent: true })
         for (var i = 0; i < projectBranches.length; ++i) {
             var b = projectBranches[i]
-            if (b.headHash)
+            if (b.headHash && !b.archived)
                 options.push({ label: "Latest on " + b.name + " ("
                                       + b.headHash.substring(0, 7) + ")",
                                hash: b.headHash, isCurrent: false })
@@ -1193,6 +1368,46 @@ MuseScore {
                     createBranchError = "That commit hash is ambiguous. Refresh and try again."
                 else if (status === 404)
                     createBranchError = "That commit or project no longer exists. Refresh and try again."
+                else
+                    createBranchError = apiErrorText(status, body)
+            })
+    }
+
+    // Archiving is how a branch is removed: the backend has no DELETE route.
+    // Archived branches are hidden from lists and can't be committed to, but
+    // their history is kept and they can be restored. Min role: admin.
+    function canArchiveBranches() {
+        return currentProjectRole === "OWNER" || currentProjectRole === "ADMIN"
+    }
+
+    // PATCH /api/projects/:id/branches/:name with { archived: true | false }
+    function setBranchArchived(name, archived) {
+        confirmArchiveBranch = ""
+        createBranchError = ""
+        createBranchInfo = ""
+        branchActionBusy = name
+        apiRequest("PATCH", "/projects/" + encodeURIComponent(currentProjectId)
+                   + "/branches/" + encodeURIComponent(name), { archived: archived },
+            function(status, body) {
+                branchActionBusy = ""
+                if (status === 200) {
+                    createBranchInfo = archived
+                        ? "Removed " + name + ". Turn on \"Show removed branches\" to restore it."
+                        : "Restored " + name + "."
+                    if (archived && currentBranch === name) {
+                        currentBranch = currentProjectDefaultBranch
+                        createBranchInfo += " Open " + currentProjectDefaultBranch
+                                + " before your next commit."
+                    }
+                    loadProjectBranches()
+                    loadOpenPullRequests()
+                    return
+                }
+                var e = body.error || {}
+                if (e.code === "VALIDATION_FAILED")
+                    createBranchError = "The project's main branch can't be removed."
+                else if (status === 403)
+                    createBranchError = "Only admins and the owner can remove branches."
                 else
                     createBranchError = apiErrorText(status, body)
             })
@@ -2435,39 +2650,15 @@ MuseScore {
                     }
                 }
 
-                Rectangle {
-                    width: parent.width
-                    height: mergeStatusText.implicitHeight + 24
-                    visible: mergeStatus !== "" || mergeConflicts.length > 0
-                    color: mergeConflicts.length > 0 ? "#ffebe9" : "#ddf4ff"
-                    border.color: mergeConflicts.length > 0 ? "#ff8182" : "#54aeff"
-                    radius: 6
-
-                    Text {
-                        id: mergeStatusText
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 12
-                        text: mergeStatus + (mergeConflicts.length > 0
-                              ? "\n" + mergeConflicts[0].location + ": "
-                                + mergeConflicts[0].description : "")
-                        wrapMode: Text.WordWrap
-                        color: mergeConflicts.length > 0 ? "#cf222e" : "#57606a"
-                        font.pixelSize: 12
-                    }
-                }
-
                 Button {
+                    text: "Pull Requests"
+                          + (openPullRequests.length > 0
+                             ? "  (" + openPullRequests.length + " open)" : "")
+                          + "  →"
                     width: parent.width
                     height: 43
-                    text: mergeBusy ? "Merging..." : "Merge Open Pull Request  →"
-                    enabled: !mergeBusy && openPullRequests.length > 0
-                    visible: openPullRequests.length > 0
-                    onClicked: {
-                        var pr = openPullRequests[0]
-                        mergePullRequest(pr.number)
-                    }
+                    enabled: currentProjectId !== ""
+                    onClicked: currentScreen = "pulls"
                 }
 
                 Button {
@@ -2975,6 +3166,7 @@ MuseScore {
                     createBranchFormOpen = false
                     createBranchError = ""
                     createBranchInfo = ""
+                    confirmArchiveBranch = ""
                     loadProjectBranches()
                 }
 
@@ -3131,37 +3323,666 @@ MuseScore {
                     width: parent.width
                 }
 
+                CheckBox {
+                    visible: canArchiveBranches()
+                    text: "Show removed branches"
+                    checked: showArchivedBranches
+                    onToggled: {
+                        showArchivedBranches = checked
+                        confirmArchiveBranch = ""
+                        loadProjectBranches()
+                    }
+                }
+
                 ListView {
                     id: branchesList
                     width: parent.width
-                    height: createBranchFormOpen ? 200 : 380
+                    height: createBranchFormOpen ? 170 : 340
                     clip: true
                     spacing: 8
                     model: projectBranches
 
                     delegate: Rectangle {
+                        id: branchRow
+                        property bool removable: canArchiveBranches()
+                                                 && modelData.name !== currentProjectDefaultBranch
+                        property bool confirming: confirmArchiveBranch === modelData.name
                         width: branchesList.width
-                        height: 65
-                        color: "white"
+                        height: confirming ? 100 : 65
+                        color: modelData.archived ? "#f6f8fa" : "white"
                         border.color: modelData.name === currentBranch
                             ? "#0969da" : "#d0d7de"
                         radius: 6
 
                         Text {
-                            anchors.fill: parent
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.right: branchRowAction.left
                             anchors.margins: 12
-                            text: "⑂  " + modelData.name + "\n\n"
+                            text: "⑂  " + modelData.name
+                                  + (modelData.archived ? "  (removed)" : "") + "\n\n"
                                   + (modelData.headHash
                                      ? "Latest: " + modelData.headHash.substring(0, 7)
                                      : "No commits yet")
+                            color: modelData.archived ? "#57606a" : "#24292f"
+                            elide: Text.ElideRight
                             font.pixelSize: 12
                         }
 
+                        // Opens the branch. Sits under the button so the button gets its clicks.
                         MouseArea {
                             anchors.fill: parent
-                            enabled: !pullBusy
+                            enabled: !pullBusy && !modelData.archived && !branchRow.confirming
                             onClicked: openBranchCommit(modelData.name)
                         }
+
+                        Button {
+                            id: branchRowAction
+                            visible: branchRow.removable && !branchRow.confirming
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            height: 30
+                            text: branchActionBusy === modelData.name ? "..."
+                                  : (modelData.archived ? "Restore" : "Remove")
+                            enabled: branchActionBusy === ""
+                            onClicked: {
+                                if (modelData.archived)
+                                    setBranchArchived(modelData.name, false)
+                                else
+                                    confirmArchiveBranch = modelData.name
+                            }
+                        }
+
+                        Row {
+                            visible: branchRow.confirming
+                            anchors.left: parent.left
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 10
+                            spacing: 8
+
+                            Text {
+                                text: "Remove this branch?"
+                                color: "#cf222e"
+                                font.pixelSize: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Button {
+                                text: "Remove"
+                                height: 30
+                                enabled: branchActionBusy === ""
+                                onClicked: setBranchArchived(modelData.name, true)
+                            }
+
+                            Button {
+                                text: "Cancel"
+                                height: 30
+                                flat: true
+                                onClicked: confirmArchiveBranch = ""
+                            }
+                        }
+                    }
+                }
+            }
+
+            // PULL REQUESTS SCREEN
+            Column {
+                visible: currentScreen === "pulls"
+                onVisibleChanged: if (visible) {
+                    createPullFormOpen = false
+                    createPullError = ""
+                    loadProjectBranches()
+                    loadPullRequests()
+                }
+
+                anchors.fill: parent
+                anchors.margins: 20
+                spacing: 10
+
+                Button {
+                    id: pullsBackButton
+                    text: "‹  Back"
+                    flat: true
+                    contentItem: Text {
+                        text: pullsBackButton.text
+                        font: pullsBackButton.font
+                        color: pullsBackButton.hovered ? "#0550ae" : "#0969da"
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: currentScreen = "home"
+                }
+
+                Text {
+                    text: "Pull Requests"
+                    font.pixelSize: 22
+                    font.bold: true
+                }
+
+                Row {
+                    width: parent.width
+                    spacing: 8
+
+                    ComboBox {
+                        id: pullsFilterCombo
+                        width: parent.width - pullsRefreshButton.width - parent.spacing
+                        model: ["open", "merged", "closed", "all"]
+                        currentIndex: Math.max(0, model.indexOf(pullsFilter))
+                        onActivated: {
+                            pullsFilter = model[index]
+                            loadPullRequests()
+                        }
+                    }
+
+                    Button {
+                        id: pullsRefreshButton
+                        text: "↻"
+                        width: 44
+                        enabled: !pullsLoading
+                        onClicked: loadPullRequests()
+                    }
+                }
+
+                Button {
+                    visible: canEditPulls()
+                    text: createPullFormOpen ? "Cancel new pull request" : "＋ New pull request"
+                    width: parent.width
+                    height: 38
+                    enabled: !createPullBusy
+                    onClicked: {
+                        createPullFormOpen = !createPullFormOpen
+                        createPullError = ""
+                        if (createPullFormOpen) {
+                            newPullTitleField.text = ""
+                            newPullDescriptionField.text = ""
+                            var names = branchNameList()
+                            var mainIndex = names.indexOf("main")
+                            pullTargetCombo.currentIndex = mainIndex >= 0 ? mainIndex : 0
+                            var sourceIndex = names.indexOf(currentBranch)
+                            if (sourceIndex < 0 || sourceIndex === pullTargetCombo.currentIndex)
+                                sourceIndex = names.length > 1
+                                    ? (pullTargetCombo.currentIndex === 0 ? 1 : 0) : 0
+                            pullSourceCombo.currentIndex = sourceIndex
+                            newPullTitleField.forceActiveFocus()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: createPullFormOpen
+                    width: parent.width
+                    height: createPullForm.implicitHeight + 24
+                    color: "#f6f8fa"
+                    border.color: "#d0d7de"
+                    radius: 6
+
+                    Column {
+                        id: createPullForm
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 6
+
+                        TextField {
+                            id: newPullTitleField
+                            width: parent.width
+                            placeholderText: "Title, e.g. New voicing for the chorus"
+                            enabled: !createPullBusy
+                        }
+
+                        TextArea {
+                            id: newPullDescriptionField
+                            width: parent.width
+                            height: 54
+                            placeholderText: "Description (optional)"
+                            wrapMode: TextEdit.Wrap
+                            enabled: !createPullBusy
+                        }
+
+                        Text {
+                            text: "Merge changes from"
+                            font.bold: true
+                        }
+
+                        ComboBox {
+                            id: pullSourceCombo
+                            width: parent.width
+                            model: branchNameList()
+                            enabled: !createPullBusy
+                        }
+
+                        Text {
+                            text: "into"
+                            font.bold: true
+                        }
+
+                        ComboBox {
+                            id: pullTargetCombo
+                            width: parent.width
+                            model: branchNameList()
+                            enabled: !createPullBusy
+                        }
+
+                        Text {
+                            visible: projectBranches.length < 2
+                            text: "You need at least two branches. Create one on the branch screen first."
+                            color: "#57606a"
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
+
+                        Button {
+                            text: createPullBusy ? "Opening..." : "Open pull request"
+                            width: parent.width
+                            height: 36
+                            enabled: !createPullBusy && projectBranches.length >= 2
+                                     && newPullTitleField.text.trim() !== ""
+                            onClicked: createPullRequest(newPullTitleField.text,
+                                                         newPullDescriptionField.text,
+                                                         pullSourceCombo.currentText,
+                                                         pullTargetCombo.currentText)
+                        }
+                    }
+                }
+
+                Text {
+                    visible: createPullError !== ""
+                    text: createPullError
+                    color: "#cf222e"
+                    wrapMode: Text.WordWrap
+                    width: parent.width
+                }
+
+                Text {
+                    visible: pullsError !== ""
+                    text: pullsError
+                    color: "#cf222e"
+                    wrapMode: Text.WordWrap
+                    width: parent.width
+                }
+
+                Text {
+                    visible: pullsLoading
+                    text: "Loading pull requests..."
+                    color: "#57606a"
+                }
+
+                Text {
+                    visible: !pullsLoading && pullsError === "" && pullsList.length === 0
+                    text: pullsFilter === "all" ? "No pull requests yet."
+                                                : "No " + pullsFilter + " pull requests."
+                    color: "#57606a"
+                }
+
+                ListView {
+                    id: pullsListView
+                    width: parent.width
+                    height: createPullFormOpen ? 120 : 360
+                    clip: true
+                    spacing: 8
+                    model: pullsList
+                    ScrollBar.vertical: ScrollBar {}
+
+                    delegate: Rectangle {
+                        width: pullsListView.width
+                        height: pullCardText.implicitHeight + 24
+                        color: pullCardArea.containsMouse ? "#f6f8fa" : "white"
+                        border.color: "#d0d7de"
+                        radius: 6
+
+                        Text {
+                            id: pullCardText
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            font.pixelSize: 12
+                            text: "#" + modelData.number + "  " + modelData.title + "\n"
+                                  + (modelData.source || "(deleted)") + "  →  "
+                                  + (modelData.target || "(deleted)")
+                                  + "   ·   " + modelData.status
+                                  + (modelData.author ? "   ·   " + modelData.author.username : "")
+                        }
+
+                        MouseArea {
+                            id: pullCardArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: openPullDetail(modelData.number)
+                        }
+                    }
+                }
+            }
+
+            // PULL REQUEST DETAIL SCREEN
+            Item {
+                visible: currentScreen === "pullDetail"
+                anchors.fill: parent
+                anchors.margins: 20
+
+                Flickable {
+                    id: pullDetailFlick
+                    anchors.fill: parent
+                    contentWidth: width
+                    contentHeight: pullDetailColumn.implicitHeight
+                    clip: true
+                    ScrollBar.vertical: ScrollBar {}
+
+                    Column {
+                        id: pullDetailColumn
+                        width: pullDetailFlick.width - 12
+                        spacing: 10
+
+                        Row {
+                            width: parent.width
+
+                            Button {
+                                id: pullDetailBackButton
+                                text: "‹  Pull requests"
+                                flat: true
+                                contentItem: Text {
+                                    text: pullDetailBackButton.text
+                                    font: pullDetailBackButton.font
+                                    color: pullDetailBackButton.hovered ? "#0550ae" : "#0969da"
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: currentScreen = "pulls"
+                            }
+
+                            Item {
+                                width: parent.width - pullDetailBackButton.width
+                                       - pullDetailRefresh.width
+                                height: 1
+                            }
+
+                            Button {
+                                id: pullDetailRefresh
+                                text: "↻"
+                                width: 44
+                                enabled: !pullDetailLoading && !pullChangesLoading
+                                onClicked: {
+                                    loadPullDetail(currentPullNumber)
+                                    loadPullChanges(currentPullNumber)
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: pullDetailLoading && !currentPull
+                            text: "Loading pull request..."
+                            color: "#57606a"
+                        }
+
+                        Text {
+                            visible: pullDetailError !== ""
+                            text: pullDetailError
+                            color: "#cf222e"
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
+
+                        Text {
+                            visible: !!currentPull
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            font.pixelSize: 18
+                            font.bold: true
+                            text: currentPull ? "#" + currentPull.number + "  " + currentPull.title : ""
+                        }
+
+                        Text {
+                            visible: !!currentPull
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            font.pixelSize: 12
+                            color: "#57606a"
+                            text: !currentPull ? "" :
+                                  (currentPull.source || "(deleted branch)") + "  →  "
+                                  + (currentPull.target || "(deleted branch)")
+                                  + (currentPull.author ? "   ·   opened by "
+                                     + currentPull.author.username : "")
+                                  + "   ·   " + formatDate(currentPull.createdAt)
+                        }
+
+                        Rectangle {
+                            visible: !!currentPull
+                            width: pullStateLabel.implicitWidth + 16
+                            height: 22
+                            radius: 11
+                            color: currentPull ? pullStateColor(currentPull.status) : "white"
+
+                            Text {
+                                id: pullStateLabel
+                                anchors.centerIn: parent
+                                color: "white"
+                                font.pixelSize: 11
+                                font.bold: true
+                                text: currentPull ? currentPull.status : ""
+                            }
+                        }
+
+                        Text {
+                            visible: !!currentPull && !!currentPull.description
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            font.pixelSize: 12
+                            text: currentPull && currentPull.description ? currentPull.description : ""
+                        }
+
+                        Text {
+                            visible: !!currentPull && currentPull.status === "merged"
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: 12
+                            color: "#8250df"
+                            text: !currentPull || currentPull.status !== "merged" ? "" :
+                                  "Merged" + (currentPull.mergedBy ? " by "
+                                  + currentPull.mergedBy.username : "")
+                                  + (currentPull.mergedAt ? " on " + formatDate(currentPull.mergedAt) : "")
+                                  + (currentPull.mergeCommitHash ? " as "
+                                     + currentPull.mergeCommitHash.substring(0, 7) : "")
+                        }
+
+                        // ACTIONS
+                        Button {
+                            visible: !!currentPull && currentPull.status === "open" && canEditPulls()
+                            width: parent.width
+                            height: 40
+                            text: mergeBusy ? "Merging..." : "Merge pull request"
+                            enabled: !mergeBusy && !pullUpdateBusy
+                                     && !!currentPull && !!currentPull.source && !!currentPull.target
+                            onClicked: mergePullRequest(currentPullNumber)
+                        }
+
+                        Button {
+                            visible: !!currentPull && currentPull.status === "merged"
+                                     && !!currentPull.mergeCommitHash && !!currentPull.target
+                            width: parent.width
+                            height: 40
+                            text: pullBusy ? "Opening..." : "Open merged score  →"
+                            enabled: !pullBusy
+                            onClicked: pullCommit(currentPull.mergeCommitHash, currentPull.target)
+                        }
+
+                        Text {
+                            visible: pullStatus !== "" && !!currentPull
+                                     && currentPull.status === "merged"
+                            text: pullStatus
+                            color: "#57606a"
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                            font.pixelSize: 11
+                        }
+
+                        Button {
+                            visible: !!currentPull && currentPull.status !== "merged" && canEditPulls()
+                            width: parent.width
+                            height: 36
+                            flat: true
+                            text: pullUpdateBusy ? "..."
+                                  : (currentPull && currentPull.status === "open"
+                                     ? "Close pull request" : "Reopen pull request")
+                            enabled: !pullUpdateBusy && !mergeBusy
+                            onClicked: setPullStatus(currentPullNumber,
+                                currentPull.status === "open" ? "closed" : "open")
+                        }
+
+                        // MERGE RESULT
+                        Rectangle {
+                            visible: mergeStatus !== ""
+                            width: parent.width
+                            height: pullMergeStatusText.implicitHeight + 20
+                            radius: 6
+                            color: mergeConflicts.length > 0 ? "#ffebe9" : "#ddf4ff"
+                            border.color: mergeConflicts.length > 0 ? "#ff8182" : "#54aeff"
+
+                            Text {
+                                id: pullMergeStatusText
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 10
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 12
+                                color: mergeConflicts.length > 0 ? "#cf222e" : "#24292f"
+                                text: mergeStatus
+                            }
+                        }
+
+                        // CONFLICTS
+                        Text {
+                            visible: mergeConflicts.length > 0
+                            text: "Conflicts (" + mergeConflicts.length + ")"
+                            font.bold: true
+                            font.pixelSize: 15
+                        }
+
+                        Repeater {
+                            model: mergeConflicts
+
+                            delegate: Rectangle {
+                                width: pullDetailColumn.width
+                                height: conflictText.implicitHeight + 20
+                                radius: 6
+                                color: "white"
+                                border.color: "#ff8182"
+
+                                Text {
+                                    id: conflictText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 10
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 12
+                                    text: modelData.location + "   [" + modelData.layer + "]\n"
+                                          + modelData.description
+                                          + (modelData.ours ? "\nTarget: " + modelData.ours : "")
+                                          + (modelData.theirs ? "\nSource: " + modelData.theirs : "")
+                                          + (modelData.base ? "\nBefore both: " + modelData.base : "")
+                                          + "\n\n" + (modelData.note
+                                                      ? "Note: " + modelData.note
+                                                      : "Explanation loading…")
+                                }
+                            }
+                        }
+
+                        // CHANGES (DIFF)
+                        Text {
+                            text: "Changes"
+                            font.bold: true
+                            font.pixelSize: 15
+                        }
+
+                        Text {
+                            visible: pullChangesLoading
+                            text: "Comparing the branches..."
+                            color: "#57606a"
+                        }
+
+                        Text {
+                            visible: pullChangesError !== ""
+                            text: pullChangesError
+                            color: "#cf222e"
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
+
+                        Text {
+                            visible: !!pullChanges
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            font.family: "monospace"
+                            font.pixelSize: 11
+                            color: "#57606a"
+                            text: pullChanges ? describeFileChanges(pullChanges.files) : ""
+                        }
+
+                        Text {
+                            visible: !!pullChanges && pullChanges.score.basis !== "structural_diff"
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: 12
+                            color: "#57606a"
+                            text: !pullChanges ? "" :
+                                  pullChanges.score.basis === "unchanged"
+                                  ? "The score itself didn't change."
+                                  : "A bar-by-bar comparison isn't available for this pull request"
+                                    + " (the engine is off or slow, the branches share no history,"
+                                    + " or the files aren't plain MusicXML)."
+                        }
+
+                        Text {
+                            visible: !!pullChanges && pullChanges.score.basis === "structural_diff"
+                                     && pullChanges.score.changes.length === 0
+                            text: "No notation changes found."
+                            color: "#57606a"
+                            font.pixelSize: 12
+                        }
+
+                        Repeater {
+                            model: pullChanges && pullChanges.score.basis === "structural_diff"
+                                   ? pullChanges.score.changes : []
+
+                            delegate: Rectangle {
+                                width: pullDetailColumn.width
+                                height: changeText.implicitHeight + 16
+                                radius: 6
+                                color: "white"
+                                border.color: "#d0d7de"
+
+                                Text {
+                                    id: changeText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 8
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 12
+                                    text: describeScoreChange(modelData)
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: !!pullChanges && pullChanges.score.truncated
+                            text: "Only the first changes are shown."
+                            color: "#57606a"
+                            font.pixelSize: 11
+                        }
+
+                        Item { width: 1; height: 20 }
                     }
                 }
             }
