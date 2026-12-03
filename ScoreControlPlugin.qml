@@ -49,9 +49,12 @@ MuseScore {
     // Project operations go through the backend. Login uses the website's
     // `/api/auth/login` payload; the plugin never writes to the database.
     // ------------------------------------------------------------------
-    property string apiBase: "http://127.0.0.1:3000/api"
+    // Live site on Vercel. To test against a backend running on your own
+    // computer instead, use "http://127.0.0.1:3000" for serverOrigin.
+    property string serverOrigin: "https://scorecontrol.vercel.app"
+    property string apiBase: serverOrigin + "/api"
     // The backend checks the Origin on state-changing cookie requests.
-    property string apiOrigin: "http://127.0.0.1:3000"
+    property string apiOrigin: serverOrigin
 
     // ------------------------------------------------------------------
     // PROJECT STATE
@@ -420,11 +423,11 @@ MuseScore {
         xhr.timeout = 30000
         xhr.ontimeout = function() {
             finish(0, { error: { code: "SERVICE_UNAVAILABLE",
-                                 message: "The request timed out. Check the local server." } })
+                                 message: "The request timed out. Check your connection and try again." } })
         }
         xhr.onerror = function() {
             finish(0, { error: { code: "SERVICE_UNAVAILABLE",
-                                 message: "Could not reach the local server." } })
+                                 message: "Could not reach the ScoreControl server." } })
         }
         xhr.open(method, apiBase + path)
         xhr.setRequestHeader("Content-Type", "application/json")
@@ -437,13 +440,13 @@ MuseScore {
     // Backend errors look like { error: { code, message, fields? } }.
     function apiErrorText(status, body) {
         if (status === 0)
-            return "Could not reach the ScoreControl server. Is the backend running?"
+            return "Could not reach the ScoreControl server. Check your internet connection."
         var e = body.error
         if (e) {
             if (e.code === "UNAUTHENTICATED" || e.code === "TOKEN_EXPIRED")
                 return "Your session with the ScoreControl server ended. Log out and log in again."
             if (e.code === "INTERNAL_ERROR")
-                return "The server had a problem (request " + (e.requestId || "?") + "). Try again, or check the backend terminal."
+                return "The server had a problem (request " + (e.requestId || "?") + "). Try again in a moment."
             var text = e.message || e.code
             if (e.fields)
                 text += " " + JSON.stringify(e.fields)
