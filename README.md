@@ -25,7 +25,7 @@ Commit versions of your score, browse its history, and work on branches without 
 
 ScoreControl brings Git-style version control to music notation. This repository holds the **MuseScore plugin**: the panel inside MuseScore where you sign in, create a project for your score, and (soon) commit, pull, and switch branches.
 
-The plugin is the client half of ScoreControl. Password login authenticates with Supabase first, then establishes a ScoreControl API session. Signup, password recovery, and project operations use the backend's `/api` routes. The plugin never writes to the database directly.
+The plugin is the client half of ScoreControl. Password login posts `identifier`, `password`, `rememberMe: false`, and `client: "plugin"` to `/api/auth/login`, so the server can issue bearer tokens and exempt the plugin from the website Origin/CSRF check. Signup, password recovery, and project operations use the backend's `/api` routes. The plugin never writes to the database directly.
 
 ```
 ┌──────────────────────┐        HTTPS / JSON        ┌──────────────────────┐
@@ -96,17 +96,18 @@ To give it a keyboard shortcut, select it in **Home → Plugins** and choose **E
 | Feature | Status |
 | --- | --- |
 | **Sign up**: username, email, and password, with the same username rules as the website | Working |
-| **Log in** with email and password (Supabase, then ScoreControl API session) | Working |
+| **Log in** with username or email and password through plugin-mode `/api/auth/login` | Working |
 | **Forgot password**: sends a reset link by email | Working |
-| **Log out**: ends the ScoreControl API and Supabase Auth sessions | Working |
+| **Log out**: ends the ScoreControl API session and clears local auth state | Working |
 | **Create a project** with a name, optional slug, and description; the backend creates an empty `main` branch | Working |
 | **Home screen**: shows the project, the current branch, and the latest commit (hash, message, date, author) from the backend | Working |
 | **Refresh** the current commit | Working |
 | **Score metadata** view: project, branch, commit, and message | Working |
 | **Project members**: list members, add users by username, change roles, remove members, or leave a project | Working |
-| **Commit changes**: screen and message box are built; sending the score isn't wired up yet | UI only |
-| **Switch to an older commit**: history screen with sample data | UI only |
-| **Switch branch**: branch list with sample data | UI only |
+| **Commit changes**: exports MusicXML, runs the sync guard, uploads atomically, and handles stale parents/forks | Working |
+| **Merge open pull requests**: fast-forward or merge commit, with conflict guidance and contract error handling | Working |
+| **Pull an older commit**: loads real branch history and downloads the primary MusicXML blob | Working |
+| **Switch branch**: lists real branches and pulls the selected branch head | Working |
 | **Limited-access branches**: "request commit hashes" flow with sample data | UI only |
 
 ### Screen flow
@@ -138,14 +139,16 @@ flowchart LR
 
 Planned work, following the team's plugin API contract:
 
-- [ ] **Commit**: export the score to MusicXML and upload it with `POST /api/projects/:id/commits`
-- [ ] **Pre-commit guard**: call `GET /api/projects/:id/sync` and warn when someone else committed first
-- [ ] **Auto-branching**: when a commit is out of date or made on an older version, ask for a branch name and commit there
-- [ ] **Pull**: load an older commit or a branch head into the open score
-- [ ] **Real history and branch lists** in place of the sample data
+- [x] **Commit**: export the score to MusicXML and upload it with `POST /api/projects/:id/commits`
+- [x] **Pre-commit guard**: call `GET /api/projects/:id/sync` and warn when someone else committed first
+- [x] **Auto-branching**: when a commit is out of date or made on an older version, ask for a branch name and commit there
+- [x] **Merge**: merge open pull requests and display contract-defined conflict outcomes
+- [x] **Pull**: load an older commit or a branch head into the open score
+- [ ] **Native `.mscz` snapshots** for exact restores and automatic pull-request score merges
+- [x] **Real history and branch lists** with backend pagination
 - [ ] **Score metadata embedded in the score file** (project, branch, commit hash, message)
 - [ ] **AI commit message suggestions** from `POST /api/projects/:id/commit-message-suggestions`
-- [ ] **Token-based plugin login** (`"client": "plugin"`) with refresh tokens, replacing the temporary cookie and origin workaround
+- [ ] **Token-based plugin login** (`"client": "plugin"`) with refresh tokens
 
 ---
 
@@ -155,10 +158,8 @@ The whole plugin is one file, **`ScoreControlPlugin.qml`**. Its settings sit at 
 
 | Property | What it is |
 | --- | --- |
-| `supabaseUrl` | The Supabase project URL used for password login |
-| `supabaseKey` | The Supabase **publishable** key |
 | `apiBase` | Base URL of the ScoreControl backend (default `http://localhost:3000/api`) |
-| `apiOrigin` | The `Origin` header sent with requests; configure it to an origin allowed by the backend. |
+| `apiOrigin` | The `Origin` header sent with cookie requests; configure it to an origin allowed by the backend. |
 
 **To test locally:**
 
@@ -201,7 +202,7 @@ The plugin can't reach `apiBase`. Start the backend on `localhost:3000`, or poin
 
 <br>
 
-Check that the backend is running, that `apiBase` points to it, and that `apiOrigin` matches an origin allowed by the backend. Password login authenticates with Supabase before the plugin opens its ScoreControl API session.
+Check that the backend is running and that `apiBase` points to it. Plugin login sends `identifier`, `password`, `rememberMe: false`, and `client: "plugin"` directly to `/api/auth/login`, so the server can exempt it from the browser Origin/CSRF check.
 
 </details>
 
