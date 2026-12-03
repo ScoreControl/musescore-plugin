@@ -2489,242 +2489,255 @@ MuseScore {
             }
 
             // HOME SCREEN
-            Column {
+            Flickable {
+                id: homeScroll
                 visible: currentScreen === "home"
-                // Fetch the real commit every time Home opens.
-                onVisibleChanged: if (visible) {
-                    if (skipNextHomeCommitRefresh)
-                        skipNextHomeCommitRefresh = false
-                    else
-                        loadCurrentCommit()
-                    loadOpenPullRequests()
-                }
-
                 anchors.fill: parent
-                anchors.margins: 20
-                spacing: 12
+                contentWidth: width
+                contentHeight: homeScrollColumn.implicitHeight + 40
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Text {
-                    text: "‹  All projects"
-                    color: allProjectsArea.containsMouse ? "#0550ae" : "#0969da"
-                    font.pixelSize: 12
-                    MouseArea {
-                        id: allProjectsArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            loadProjects()   // picks up projects created since the last load
-                            currentScreen = "dashboard"
-                        }
+                Column {
+                    id: homeScrollColumn
+                    x: 20
+                    y: 20
+                    width: homeScroll.width - 40
+                    // Fetch the real commit every time Home opens.
+                    onVisibleChanged: if (visible) {
+                        if (skipNextHomeCommitRefresh)
+                            skipNextHomeCommitRefresh = false
+                        else
+                            loadCurrentCommit()
+                        loadOpenPullRequests()
                     }
-                }
 
-                Text {
-                    text: currentProjectName !== "" ? currentProjectName : "My First Score"
-                    font.pixelSize: 21
-                    font.bold: true
-                    color: "#24292f"
-                }
-
-                Text {
-                    text: "⑂  " + currentBranch
-                    color: "#0969da"
-                    font.pixelSize: 13
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: commitInfo.implicitHeight + 30   // grows with long messages
-
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 7
-
-                    Column {
-                        id: commitInfo
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 15
-                        spacing: 7
-
-                        Row {
-                            width: parent.width
-
-                            Text {
-                                text: "CURRENT COMMIT"
-                                font.pixelSize: 10
-                                font.bold: true
-                                color: "#57606a"
-                                width: parent.width - refreshCommit.width
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-
-                            Text {
-                                id: refreshCommit
-                                text: commitLoading ? "Loading..." : "↻ Refresh"
-                                color: "#0969da"
-                                font.pixelSize: 11
-                                MouseArea {
-                                    anchors.fill: parent
-                                    enabled: !commitLoading
-                                    onClicked: loadCurrentCommit()
-                                }
-                            }
-                        }
-
-                        // Error
-                        Text {
-                            visible: commitError !== ""
-                            text: commitError
-                            color: "#cf222e"
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                            width: parent.width
-                        }
-
-                        // Empty branch (new project)
-                        Text {
-                            visible: commitError === "" && !hasCommit && !commitLoading
-                            text: "No commits yet on " + currentBranch + ".\n"
-                                  + "Commit your score to save its first version."
-                            color: "#57606a"
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                            width: parent.width
-                        }
-
-                        // Real commit
-                        Text {
-                            visible: hasCommit
-                            text: commitShortHash
-                            font.bold: true
-                            font.family: "Courier"
-                            color: "#24292f"
-                        }
-
-                        Text {
-                            visible: hasCommit
-                            text: "\"" + commitMessage + "\""
-                            color: "#57606a"
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                            width: parent.width
-                        }
-
-                        Text {
-                            visible: hasCommit
-                            text: commitDate + (commitAuthor !== "" ? "  ·  " + commitAuthor : "")
-                            color: "#57606a"
-                            font.pixelSize: 10
-                        }
-                    }
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 45
-
-                    color: "#dafbe1"
-                    radius: 6
+                    spacing: 12
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "✓  Your score is up to date."
-                        color: "#1a7f37"
+                        text: "‹  All projects"
+                        color: allProjectsArea.containsMouse ? "#0550ae" : "#0969da"
                         font.pixelSize: 12
-                    }
-                }
-
-                Button {
-                    text: "Create New Commit  →"
-
-                    width: parent.width
-                    height: 43
-
-                    onClicked: {
-                        // First commit: start with the message typed on Create Project.
-                        newCommitMessage.text = nextCommitMessage(newCommitMessage.text)
-                        currentScreen = "commit"
-                    }
-                }
-
-                Button {
-                    text: "Pull Requests"
-                          + (openPullRequests.length > 0
-                             ? "  (" + openPullRequests.length + " open)" : "")
-                          + "  →"
-                    width: parent.width
-                    height: 43
-                    enabled: currentProjectId !== ""
-                    onClicked: currentScreen = "pulls"
-                }
-
-                Button {
-                    text: "Switch to a Commit  →"
-
-                    width: parent.width
-                    height: 43
-
-                    onClicked: {
-                        currentScreen = "history"
-                    }
-                }
-
-                Button {
-                    text: "Switch to a Branch  →"
-
-                    width: parent.width
-                    height: 43
-
-                    onClicked: {
-                        currentScreen = "branches"
-                    }
-                }
-
-                Row {
-                    width: parent.width
-                    height: 40
-                    spacing: 8
-
-                    Button {
-                        text: "Score Metadata"
-                        width: (parent.width - parent.spacing) / 2
-                        height: parent.height
-                        onClicked: currentScreen = "metadata"
-                    }
-
-                    Button {
-                        text: "Project Members"
-                        width: (parent.width - parent.spacing) / 2
-                        height: parent.height
-                        enabled: currentProjectId !== ""
-                        onClicked: {
-                            membersError = ""
-                            membersInfo = ""
-                            currentScreen = "members"
+                        MouseArea {
+                            id: allProjectsArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                loadProjects()   // picks up projects created since the last load
+                                currentScreen = "dashboard"
+                            }
                         }
                     }
-                }
 
-                Button {
-                    id: logOutButton
-                    text: "Log out" + (userEmail !== "" ? " (" + userEmail + ")" : "")
-                    flat: true
-
-                    width: parent.width
-                    height: 40
-
-                    contentItem: Text {
-                        text: logOutButton.text
-                        font: logOutButton.font
-                        color: logOutButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                    Text {
+                        text: currentProjectName !== "" ? currentProjectName : "My First Score"
+                        font.pixelSize: 21
+                        font.bold: true
+                        color: "#24292f"
                     }
 
-                    onClicked: logOut()
+                    Text {
+                        text: "⑂  " + currentBranch
+                        color: "#0969da"
+                        font.pixelSize: 13
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: commitInfo.implicitHeight + 30   // grows with long messages
+
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 7
+
+                        Column {
+                            id: commitInfo
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 15
+                            spacing: 7
+
+                            Row {
+                                width: parent.width
+
+                                Text {
+                                    text: "CURRENT COMMIT"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    color: "#57606a"
+                                    width: parent.width - refreshCommit.width
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Text {
+                                    id: refreshCommit
+                                    text: commitLoading ? "Loading..." : "↻ Refresh"
+                                    color: "#0969da"
+                                    font.pixelSize: 11
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: !commitLoading
+                                        onClicked: loadCurrentCommit()
+                                    }
+                                }
+                            }
+
+                            // Error
+                            Text {
+                                visible: commitError !== ""
+                                text: commitError
+                                color: "#cf222e"
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                                width: parent.width
+                            }
+
+                            // Empty branch (new project)
+                            Text {
+                                visible: commitError === "" && !hasCommit && !commitLoading
+                                text: "No commits yet on " + currentBranch + ".\n"
+                                      + "Commit your score to save its first version."
+                                color: "#57606a"
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                                width: parent.width
+                            }
+
+                            // Real commit
+                            Text {
+                                visible: hasCommit
+                                text: commitShortHash
+                                font.bold: true
+                                font.family: "Courier"
+                                color: "#24292f"
+                            }
+
+                            Text {
+                                visible: hasCommit
+                                text: "\"" + commitMessage + "\""
+                                color: "#57606a"
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                                width: parent.width
+                            }
+
+                            Text {
+                                visible: hasCommit
+                                text: commitDate + (commitAuthor !== "" ? "  ·  " + commitAuthor : "")
+                                color: "#57606a"
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 45
+
+                        color: "#dafbe1"
+                        radius: 6
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "✓  Your score is up to date."
+                            color: "#1a7f37"
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Button {
+                        text: "Create New Commit  →"
+
+                        width: parent.width
+                        height: 43
+
+                        onClicked: {
+                            // First commit: start with the message typed on Create Project.
+                            newCommitMessage.text = nextCommitMessage(newCommitMessage.text)
+                            currentScreen = "commit"
+                        }
+                    }
+
+                    Button {
+                        text: "Pull Requests"
+                              + (openPullRequests.length > 0
+                                 ? "  (" + openPullRequests.length + " open)" : "")
+                              + "  →"
+                        width: parent.width
+                        height: 43
+                        enabled: currentProjectId !== ""
+                        onClicked: currentScreen = "pulls"
+                    }
+
+                    Button {
+                        text: "Switch to a Commit  →"
+
+                        width: parent.width
+                        height: 43
+
+                        onClicked: {
+                            currentScreen = "history"
+                        }
+                    }
+
+                    Button {
+                        text: "Switch to a Branch  →"
+
+                        width: parent.width
+                        height: 43
+
+                        onClicked: {
+                            currentScreen = "branches"
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        height: 40
+                        spacing: 8
+
+                        Button {
+                            text: "Score Metadata"
+                            width: (parent.width - parent.spacing) / 2
+                            height: parent.height
+                            onClicked: currentScreen = "metadata"
+                        }
+
+                        Button {
+                            text: "Project Members"
+                            width: (parent.width - parent.spacing) / 2
+                            height: parent.height
+                            enabled: currentProjectId !== ""
+                            onClicked: {
+                                membersError = ""
+                                membersInfo = ""
+                                currentScreen = "members"
+                            }
+                        }
+                    }
+
+                    Button {
+                        id: logOutButton
+                        text: "Log out" + (userEmail !== "" ? " (" + userEmail + ")" : "")
+                        flat: true
+
+                        width: parent.width
+                        height: 40
+
+                        contentItem: Text {
+                            text: logOutButton.text
+                            font: logOutButton.font
+                            color: logOutButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: logOut()
+                    }
                 }
             }
 
@@ -2934,492 +2947,531 @@ MuseScore {
             }
 
             // COMMIT SCREEN
-            Column {
+            Flickable {
+                id: commitScroll
                 visible: currentScreen === "commit"
-
                 anchors.fill: parent
-                anchors.margins: 25
-                spacing: 15
+                contentWidth: width
+                contentHeight: commitScrollColumn.implicitHeight + 50
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Button {
-                    id: commitBackButton
-                    text: "‹  Back"
-                    flat: true
+                Column {
+                    id: commitScrollColumn
+                    x: 25
+                    y: 25
+                    width: commitScroll.width - 50
 
-                    contentItem: Text {
-                        text: commitBackButton.text
-                        font: commitBackButton.font
-                        color: commitBackButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                    spacing: 15
+
+                    Button {
+                        id: commitBackButton
+                        text: "‹  Back"
+                        flat: true
+
+                        contentItem: Text {
+                            text: commitBackButton.text
+                            font: commitBackButton.font
+                            color: commitBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: {
+                            currentScreen = "home"
+                        }
                     }
 
-                    onClicked: {
-                        currentScreen = "home"
+                    Text {
+                        text: "Commit Changes"
+                        font.pixelSize: 22
+                        font.bold: true
                     }
-                }
 
-                Text {
-                    text: "Commit Changes"
-                    font.pixelSize: 22
-                    font.bold: true
-                }
+                    Text {
+                        text: "Branch: " + currentBranch
+                        color: "#57606a"
+                    }
 
-                Text {
-                    text: "Branch: " + currentBranch
-                    color: "#57606a"
-                }
+                    Text {
+                        text: "Commit message"
+                        font.bold: true
+                    }
 
-                Text {
-                    text: "Commit message"
-                    font.bold: true
-                }
+                    TextArea {
+                        id: newCommitMessage
 
-                TextArea {
-                    id: newCommitMessage
+                        width: parent.width
+                        height: 110
 
-                    width: parent.width
-                    height: 110
+                        placeholderText: "Describe your changes..."
+                    }
 
-                    placeholderText: "Describe your changes..."
-                }
+                    Text {
+                        visible: commitError !== ""
+                        text: commitError
+                        wrapMode: Text.WordWrap
+                        color: "#cf222e"
+                    }
 
-                Text {
-                    visible: commitError !== ""
-                    text: commitError
-                    wrapMode: Text.WordWrap
-                    color: "#cf222e"
-                }
+                    Text {
+                        visible: commitStatus !== ""
+                        text: commitStatus
+                        wrapMode: Text.WordWrap
+                        color: "#57606a"
+                    }
 
-                Text {
-                    visible: commitStatus !== ""
-                    text: commitStatus
-                    wrapMode: Text.WordWrap
-                    color: "#57606a"
-                }
+                    TextField {
+                        id: forkBranchField
+                        width: parent.width
+                        placeholderText: "Fork branch name (only if needed)"
+                        text: forkBranchName
+                        onTextChanged: forkBranchName = text
+                    }
 
-                TextField {
-                    id: forkBranchField
-                    width: parent.width
-                    placeholderText: "Fork branch name (only if needed)"
-                    text: forkBranchName
-                    onTextChanged: forkBranchName = text
-                }
+                    Item {
+                        width: 1
+                        height: 20
+                    }
 
-                Item {
-                    width: 1
-                    height: 20
-                }
+                    Button {
+                        text: "Commit"
 
-                Button {
-                    text: "Commit"
+                        width: parent.width
+                        height: 45
+                        enabled: !commitBusy
 
-                    width: parent.width
-                    height: 45
-                    enabled: !commitBusy
-
-                    onClicked: {
-                        commitChanges(newCommitMessage.text)
+                        onClicked: {
+                            commitChanges(newCommitMessage.text)
+                        }
                     }
                 }
             }
 
             // HISTORY SCREEN
-            Column {
+            Flickable {
+                id: historyScroll
                 visible: currentScreen === "history"
-                onVisibleChanged: if (visible) {
-                    selectedHistoryCommit = null
-                    historyCursor = ""
-                    loadBranchHistory(currentBranch, "")
-                }
-
                 anchors.fill: parent
-                anchors.margins: 20
-                spacing: 10
+                contentWidth: width
+                contentHeight: historyScrollColumn.implicitHeight + 40
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Button {
-                    id: historyBackButton
-                    text: "‹  Back"
-                    flat: true
-
-                    contentItem: Text {
-                        text: historyBackButton.text
-                        font: historyBackButton.font
-                        color: historyBackButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                Column {
+                    id: historyScrollColumn
+                    x: 20
+                    y: 20
+                    width: historyScroll.width - 40
+                    onVisibleChanged: if (visible) {
+                        selectedHistoryCommit = null
+                        historyCursor = ""
+                        loadBranchHistory(currentBranch, "")
                     }
 
-                    onClicked: {
-                        currentScreen = "home"
-                    }
-                }
+                    spacing: 10
 
-                Text {
-                    text: "Select Commit"
-                    font.pixelSize: 22
-                    font.bold: true
-                }
+                    Button {
+                        id: historyBackButton
+                        text: "‹  Back"
+                        flat: true
 
-                Text {
-                    text: "Choose a previous version of this score."
-                    color: "#57606a"
-                    font.pixelSize: 12
-                }
-
-                Text {
-                    visible: historyError !== ""
-                    text: historyError
-                    color: "#cf222e"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                Text {
-                    visible: historyLoading
-                    text: "Loading history..."
-                    color: "#57606a"
-                }
-
-                ListView {
-                    id: historyList
-                    width: parent.width
-                    height: 360
-                    clip: true
-                    spacing: 8
-                    model: historyCommits
-
-                    delegate: Rectangle {
-                        width: historyList.width
-                        height: 76
-                        color: "white"
-                        border.color: selectedHistoryCommit
-                            && selectedHistoryCommit.hash === modelData.hash
-                            ? "#0969da" : "#d0d7de"
-                        border.width: selectedHistoryCommit
-                            && selectedHistoryCommit.hash === modelData.hash ? 2 : 1
-                        radius: 6
-
-                        Column {
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 4
-
-                            Text {
-                                text: "●  " + (modelData.shortHash
-                                      || modelData.hash.substring(0, 7))
-                                font.family: "Courier"
-                                font.bold: true
-                            }
-                            Text {
-                                text: modelData.message || "(no message)"
-                                color: "#57606a"
-                                elide: Text.ElideRight
-                                width: parent.width
-                            }
+                        contentItem: Text {
+                            text: historyBackButton.text
+                            font: historyBackButton.font
+                            color: historyBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
                         }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: selectedHistoryCommit = modelData
+                        onClicked: {
+                            currentScreen = "home"
                         }
                     }
-                }
 
-                Button {
-                    text: historyLoading ? "Loading..." : "Load More"
-                    width: parent.width
-                    enabled: !historyLoading && historyCursor !== ""
-                    visible: historyCursor !== ""
-                    onClicked: loadBranchHistory(currentBranch, historyCursor)
-                }
-
-                Text {
-                    visible: !historyLoading && historyError === "" && historyCommits.length === 0
-                    text: "No commits found on " + currentBranch + "."
-                    color: "#57606a"
-                }
-
-                Button {
-                    text: "Use This Commit"
-                    width: parent.width
-                    height: 45
-                    enabled: !pullBusy && selectedHistoryCommit !== null
-                    onClicked: {
-                        pullCommit(selectedHistoryCommit.hash, currentBranch)
+                    Text {
+                        text: "Select Commit"
+                        font.pixelSize: 22
+                        font.bold: true
                     }
-                }
 
-                Text {
-                    visible: pullBusy && pullStatus !== ""
-                    text: pullStatus
-                    color: "#57606a"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
+                    Text {
+                        text: "Choose a previous version of this score."
+                        color: "#57606a"
+                        font.pixelSize: 12
+                    }
+
+                    Text {
+                        visible: historyError !== ""
+                        text: historyError
+                        color: "#cf222e"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Text {
+                        visible: historyLoading
+                        text: "Loading history..."
+                        color: "#57606a"
+                    }
+
+                    ListView {
+                        id: historyList
+                        width: parent.width
+                        height: 360
+                        clip: true
+                        spacing: 8
+                        model: historyCommits
+
+                        delegate: Rectangle {
+                            width: historyList.width
+                            height: 76
+                            color: "white"
+                            border.color: selectedHistoryCommit
+                                && selectedHistoryCommit.hash === modelData.hash
+                                ? "#0969da" : "#d0d7de"
+                            border.width: selectedHistoryCommit
+                                && selectedHistoryCommit.hash === modelData.hash ? 2 : 1
+                            radius: 6
+
+                            Column {
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 4
+
+                                Text {
+                                    text: "●  " + (modelData.shortHash
+                                          || modelData.hash.substring(0, 7))
+                                    font.family: "Courier"
+                                    font.bold: true
+                                }
+                                Text {
+                                    text: modelData.message || "(no message)"
+                                    color: "#57606a"
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: selectedHistoryCommit = modelData
+                            }
+                        }
+                    }
+
+                    Button {
+                        text: historyLoading ? "Loading..." : "Load More"
+                        width: parent.width
+                        enabled: !historyLoading && historyCursor !== ""
+                        visible: historyCursor !== ""
+                        onClicked: loadBranchHistory(currentBranch, historyCursor)
+                    }
+
+                    Text {
+                        visible: !historyLoading && historyError === "" && historyCommits.length === 0
+                        text: "No commits found on " + currentBranch + "."
+                        color: "#57606a"
+                    }
+
+                    Button {
+                        text: "Use This Commit"
+                        width: parent.width
+                        height: 45
+                        enabled: !pullBusy && selectedHistoryCommit !== null
+                        onClicked: {
+                            pullCommit(selectedHistoryCommit.hash, currentBranch)
+                        }
+                    }
+
+                    Text {
+                        visible: pullBusy && pullStatus !== ""
+                        text: pullStatus
+                        color: "#57606a"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
                 }
             }
 
             // BRANCH SCREEN
-            Column {
+            Flickable {
+                id: branchesScroll
                 visible: currentScreen === "branches"
-                onVisibleChanged: if (visible) {
-                    createBranchFormOpen = false
-                    createBranchError = ""
-                    createBranchInfo = ""
-                    confirmArchiveBranch = ""
-                    loadProjectBranches()
-                }
-
                 anchors.fill: parent
-                anchors.margins: 20
-                spacing: 10
+                contentWidth: width
+                contentHeight: branchesScrollColumn.implicitHeight + 40
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Button {
-                    id: branchesBackButton
-                    text: "‹  Back"
-                    flat: true
-
-                    contentItem: Text {
-                        text: branchesBackButton.text
-                        font: branchesBackButton.font
-                        color: branchesBackButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    onClicked: {
-                        currentScreen = "home"
-                    }
-                }
-
-                Text {
-                    text: "Switch Branch"
-                    font.pixelSize: 22
-                    font.bold: true
-                }
-
-                Button {
-                    text: "↻ Refresh"
-                    width: parent.width
-                    height: 38
-                    enabled: !branchesLoading
-                    onClicked: loadProjectBranches()
-                }
-
-                Button {
-                    visible: canCreateBranch()
-                    text: createBranchFormOpen ? "Cancel new branch" : "＋ New branch"
-                    width: parent.width
-                    height: 38
-                    enabled: !createBranchBusy
-                    onClicked: {
-                        createBranchFormOpen = !createBranchFormOpen
+                Column {
+                    id: branchesScrollColumn
+                    x: 20
+                    y: 20
+                    width: branchesScroll.width - 40
+                    onVisibleChanged: if (visible) {
+                        createBranchFormOpen = false
                         createBranchError = ""
                         createBranchInfo = ""
-                        if (createBranchFormOpen) {
-                            newBranchNameField.text = ""
-                            newBranchNameField.forceActiveFocus()
-                        }
-                    }
-                }
-
-                Rectangle {
-                    visible: createBranchFormOpen
-                    width: parent.width
-                    height: createBranchForm.implicitHeight + 24
-                    color: "#f6f8fa"
-                    border.color: "#d0d7de"
-                    radius: 6
-
-                    Column {
-                        id: createBranchForm
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 6
-
-                        Text {
-                            text: "Branch name"
-                            font.bold: true
-                        }
-
-                        TextField {
-                            id: newBranchNameField
-                            width: parent.width
-                            placeholderText: "e.g. verse-2 or ryan/new-voicing"
-                            enabled: !createBranchBusy
-                            onAccepted: createBranch(text,
-                                branchStartCombo.model[branchStartCombo.currentIndex])
-                        }
-
-                        Text {
-                            text: "Start from"
-                            font.bold: true
-                        }
-
-                        ComboBox {
-                            id: branchStartCombo
-                            width: parent.width
-                            model: createBranchFormOpen ? branchStartOptions() : []
-                            textRole: "label"
-                            enabled: !createBranchBusy && count > 0
-                        }
-
-                        Text {
-                            visible: branchStartCombo.count === 0
-                            text: "This project has no commits yet. Commit first, then branch."
-                            color: "#57606a"
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                            width: parent.width
-                        }
-
-                        Button {
-                            text: createBranchBusy ? "Creating..." : "Create branch"
-                            width: parent.width
-                            height: 36
-                            enabled: !createBranchBusy && branchStartCombo.count > 0
-                                     && newBranchNameField.text.trim() !== ""
-                            onClicked: createBranch(newBranchNameField.text,
-                                branchStartCombo.model[branchStartCombo.currentIndex])
-                        }
-                    }
-                }
-
-                Text {
-                    visible: createBranchError !== ""
-                    text: createBranchError
-                    color: "#cf222e"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                Text {
-                    visible: createBranchInfo !== ""
-                    text: createBranchInfo
-                    color: "#1a7f37"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                Text {
-                    visible: branchesError !== ""
-                    text: branchesError
-                    color: "#cf222e"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                Text {
-                    visible: branchesLoading
-                    text: "Loading branches..."
-                    color: "#57606a"
-                }
-
-                Text {
-                    visible: pullStatus !== ""
-                    text: pullStatus
-                    color: pullStatus.indexOf("Pulled ") === 0 ? "#1a7f37" : "#57606a"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                CheckBox {
-                    visible: canArchiveBranches()
-                    text: "Show removed branches"
-                    checked: showArchivedBranches
-                    onToggled: {
-                        showArchivedBranches = checked
                         confirmArchiveBranch = ""
                         loadProjectBranches()
                     }
-                }
 
-                ListView {
-                    id: branchesList
-                    width: parent.width
-                    height: createBranchFormOpen ? 170 : 340
-                    clip: true
-                    spacing: 8
-                    model: projectBranches
+                    spacing: 10
 
-                    delegate: Rectangle {
-                        id: branchRow
-                        property bool removable: canArchiveBranches()
-                                                 && modelData.name !== currentProjectDefaultBranch
-                        property bool confirming: confirmArchiveBranch === modelData.name
-                        width: branchesList.width
-                        height: confirming ? 100 : 65
-                        color: modelData.archived ? "#f6f8fa" : "white"
-                        border.color: modelData.name === currentBranch
-                            ? "#0969da" : "#d0d7de"
+                    Button {
+                        id: branchesBackButton
+                        text: "‹  Back"
+                        flat: true
+
+                        contentItem: Text {
+                            text: branchesBackButton.text
+                            font: branchesBackButton.font
+                            color: branchesBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: {
+                            currentScreen = "home"
+                        }
+                    }
+
+                    Text {
+                        text: "Switch Branch"
+                        font.pixelSize: 22
+                        font.bold: true
+                    }
+
+                    Button {
+                        text: "↻ Refresh"
+                        width: parent.width
+                        height: 38
+                        enabled: !branchesLoading
+                        onClicked: loadProjectBranches()
+                    }
+
+                    Button {
+                        visible: canCreateBranch()
+                        text: createBranchFormOpen ? "Cancel new branch" : "＋ New branch"
+                        width: parent.width
+                        height: 38
+                        enabled: !createBranchBusy
+                        onClicked: {
+                            createBranchFormOpen = !createBranchFormOpen
+                            createBranchError = ""
+                            createBranchInfo = ""
+                            if (createBranchFormOpen) {
+                                newBranchNameField.text = ""
+                                newBranchNameField.forceActiveFocus()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: createBranchFormOpen
+                        width: parent.width
+                        height: createBranchForm.implicitHeight + 24
+                        color: "#f6f8fa"
+                        border.color: "#d0d7de"
                         radius: 6
 
-                        Text {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.right: branchRowAction.left
-                            anchors.margins: 12
-                            text: "⑂  " + modelData.name
-                                  + (modelData.archived ? "  (removed)" : "") + "\n\n"
-                                  + (modelData.headHash
-                                     ? "Latest: " + modelData.headHash.substring(0, 7)
-                                     : "No commits yet")
-                            color: modelData.archived ? "#57606a" : "#24292f"
-                            elide: Text.ElideRight
-                            font.pixelSize: 12
-                        }
-
-                        // Opens the branch. Sits under the button so the button gets its clicks.
-                        MouseArea {
+                        Column {
+                            id: createBranchForm
                             anchors.fill: parent
-                            enabled: !pullBusy && !modelData.archived && !branchRow.confirming
-                            onClicked: openBranchCommit(modelData.name)
-                        }
-
-                        Button {
-                            id: branchRowAction
-                            visible: branchRow.removable && !branchRow.confirming
-                            anchors.right: parent.right
-                            anchors.top: parent.top
                             anchors.margins: 12
-                            height: 30
-                            text: branchActionBusy === modelData.name ? "..."
-                                  : (modelData.archived ? "Restore" : "Remove")
-                            enabled: branchActionBusy === ""
-                            onClicked: {
-                                if (modelData.archived)
-                                    setBranchArchived(modelData.name, false)
-                                else
-                                    confirmArchiveBranch = modelData.name
-                            }
-                        }
-
-                        Row {
-                            visible: branchRow.confirming
-                            anchors.left: parent.left
-                            anchors.bottom: parent.bottom
-                            anchors.margins: 10
-                            spacing: 8
+                            spacing: 6
 
                             Text {
-                                text: "Remove this branch?"
-                                color: "#cf222e"
+                                text: "Branch name"
+                                font.bold: true
+                            }
+
+                            TextField {
+                                id: newBranchNameField
+                                width: parent.width
+                                placeholderText: "e.g. verse-2 or ryan/new-voicing"
+                                enabled: !createBranchBusy
+                                onAccepted: createBranch(text,
+                                    branchStartCombo.model[branchStartCombo.currentIndex])
+                            }
+
+                            Text {
+                                text: "Start from"
+                                font.bold: true
+                            }
+
+                            ComboBox {
+                                id: branchStartCombo
+                                width: parent.width
+                                model: createBranchFormOpen ? branchStartOptions() : []
+                                textRole: "label"
+                                enabled: !createBranchBusy && count > 0
+                            }
+
+                            Text {
+                                visible: branchStartCombo.count === 0
+                                text: "This project has no commits yet. Commit first, then branch."
+                                color: "#57606a"
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                width: parent.width
+                            }
+
+                            Button {
+                                text: createBranchBusy ? "Creating..." : "Create branch"
+                                width: parent.width
+                                height: 36
+                                enabled: !createBranchBusy && branchStartCombo.count > 0
+                                         && newBranchNameField.text.trim() !== ""
+                                onClicked: createBranch(newBranchNameField.text,
+                                    branchStartCombo.model[branchStartCombo.currentIndex])
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: createBranchError !== ""
+                        text: createBranchError
+                        color: "#cf222e"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Text {
+                        visible: createBranchInfo !== ""
+                        text: createBranchInfo
+                        color: "#1a7f37"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Text {
+                        visible: branchesError !== ""
+                        text: branchesError
+                        color: "#cf222e"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Text {
+                        visible: branchesLoading
+                        text: "Loading branches..."
+                        color: "#57606a"
+                    }
+
+                    Text {
+                        visible: pullStatus !== ""
+                        text: pullStatus
+                        color: pullStatus.indexOf("Pulled ") === 0 ? "#1a7f37" : "#57606a"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    CheckBox {
+                        visible: canArchiveBranches()
+                        text: "Show removed branches"
+                        checked: showArchivedBranches
+                        onToggled: {
+                            showArchivedBranches = checked
+                            confirmArchiveBranch = ""
+                            loadProjectBranches()
+                        }
+                    }
+
+                    ListView {
+                        id: branchesList
+                        width: parent.width
+                        height: createBranchFormOpen ? 170 : 340
+                        clip: true
+                        spacing: 8
+                        model: projectBranches
+
+                        delegate: Rectangle {
+                            id: branchRow
+                            property bool removable: canArchiveBranches()
+                                                     && modelData.name !== currentProjectDefaultBranch
+                            property bool confirming: confirmArchiveBranch === modelData.name
+                            width: branchesList.width
+                            height: confirming ? 100 : 65
+                            color: modelData.archived ? "#f6f8fa" : "white"
+                            border.color: modelData.name === currentBranch
+                                ? "#0969da" : "#d0d7de"
+                            radius: 6
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.right: branchRowAction.left
+                                anchors.margins: 12
+                                text: "⑂  " + modelData.name
+                                      + (modelData.archived ? "  (removed)" : "") + "\n\n"
+                                      + (modelData.headHash
+                                         ? "Latest: " + modelData.headHash.substring(0, 7)
+                                         : "No commits yet")
+                                color: modelData.archived ? "#57606a" : "#24292f"
+                                elide: Text.ElideRight
                                 font.pixelSize: 12
-                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            // Opens the branch. Sits under the button so the button gets its clicks.
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: !pullBusy && !modelData.archived && !branchRow.confirming
+                                onClicked: openBranchCommit(modelData.name)
                             }
 
                             Button {
-                                text: "Remove"
+                                id: branchRowAction
+                                visible: branchRow.removable && !branchRow.confirming
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 12
                                 height: 30
+                                text: branchActionBusy === modelData.name ? "..."
+                                      : (modelData.archived ? "Restore" : "Remove")
                                 enabled: branchActionBusy === ""
-                                onClicked: setBranchArchived(modelData.name, true)
+                                onClicked: {
+                                    if (modelData.archived)
+                                        setBranchArchived(modelData.name, false)
+                                    else
+                                        confirmArchiveBranch = modelData.name
+                                }
                             }
 
-                            Button {
-                                text: "Cancel"
-                                height: 30
-                                flat: true
-                                onClicked: confirmArchiveBranch = ""
+                            Row {
+                                visible: branchRow.confirming
+                                anchors.left: parent.left
+                                anchors.bottom: parent.bottom
+                                anchors.margins: 10
+                                spacing: 8
+
+                                Text {
+                                    text: "Remove this branch?"
+                                    color: "#cf222e"
+                                    font.pixelSize: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Button {
+                                    text: "Remove"
+                                    height: 30
+                                    enabled: branchActionBusy === ""
+                                    onClicked: setBranchArchived(modelData.name, true)
+                                }
+
+                                Button {
+                                    text: "Cancel"
+                                    height: 30
+                                    flat: true
+                                    onClicked: confirmArchiveBranch = ""
+                                }
                             }
                         }
                     }
@@ -3427,232 +3479,245 @@ MuseScore {
             }
 
             // PULL REQUESTS SCREEN
-            Column {
+            Flickable {
+                id: pullsScroll
                 visible: currentScreen === "pulls"
-                onVisibleChanged: if (visible) {
-                    createPullFormOpen = false
-                    createPullError = ""
-                    loadProjectBranches()
-                    loadPullRequests()
-                }
-
                 anchors.fill: parent
-                anchors.margins: 20
-                spacing: 10
+                contentWidth: width
+                contentHeight: pullsScrollColumn.implicitHeight + 40
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Button {
-                    id: pullsBackButton
-                    text: "‹  Back"
-                    flat: true
-                    contentItem: Text {
-                        text: pullsBackButton.text
-                        font: pullsBackButton.font
-                        color: pullsBackButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                Column {
+                    id: pullsScrollColumn
+                    x: 20
+                    y: 20
+                    width: pullsScroll.width - 40
+                    onVisibleChanged: if (visible) {
+                        createPullFormOpen = false
+                        createPullError = ""
+                        loadProjectBranches()
+                        loadPullRequests()
                     }
-                    onClicked: currentScreen = "home"
-                }
 
-                Text {
-                    text: "Pull Requests"
-                    font.pixelSize: 22
-                    font.bold: true
-                }
+                    spacing: 10
 
-                Row {
-                    width: parent.width
-                    spacing: 8
+                    Button {
+                        id: pullsBackButton
+                        text: "‹  Back"
+                        flat: true
+                        contentItem: Text {
+                            text: pullsBackButton.text
+                            font: pullsBackButton.font
+                            color: pullsBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: currentScreen = "home"
+                    }
 
-                    ComboBox {
-                        id: pullsFilterCombo
-                        width: parent.width - pullsRefreshButton.width - parent.spacing
-                        model: ["open", "merged", "closed", "all"]
-                        currentIndex: Math.max(0, model.indexOf(pullsFilter))
-                        onActivated: {
-                            pullsFilter = model[index]
-                            loadPullRequests()
+                    Text {
+                        text: "Pull Requests"
+                        font.pixelSize: 22
+                        font.bold: true
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: 8
+
+                        ComboBox {
+                            id: pullsFilterCombo
+                            width: parent.width - pullsRefreshButton.width - parent.spacing
+                            model: ["open", "merged", "closed", "all"]
+                            currentIndex: Math.max(0, model.indexOf(pullsFilter))
+                            onActivated: {
+                                pullsFilter = model[index]
+                                loadPullRequests()
+                            }
+                        }
+
+                        Button {
+                            id: pullsRefreshButton
+                            text: "↻"
+                            width: 44
+                            enabled: !pullsLoading
+                            onClicked: loadPullRequests()
                         }
                     }
 
                     Button {
-                        id: pullsRefreshButton
-                        text: "↻"
-                        width: 44
-                        enabled: !pullsLoading
-                        onClicked: loadPullRequests()
-                    }
-                }
-
-                Button {
-                    visible: canEditPulls()
-                    text: createPullFormOpen ? "Cancel new pull request" : "＋ New pull request"
-                    width: parent.width
-                    height: 38
-                    enabled: !createPullBusy
-                    onClicked: {
-                        createPullFormOpen = !createPullFormOpen
-                        createPullError = ""
-                        if (createPullFormOpen) {
-                            newPullTitleField.text = ""
-                            newPullDescriptionField.text = ""
-                            var names = branchNameList()
-                            var mainIndex = names.indexOf("main")
-                            pullTargetCombo.currentIndex = mainIndex >= 0 ? mainIndex : 0
-                            var sourceIndex = names.indexOf(currentBranch)
-                            if (sourceIndex < 0 || sourceIndex === pullTargetCombo.currentIndex)
-                                sourceIndex = names.length > 1
-                                    ? (pullTargetCombo.currentIndex === 0 ? 1 : 0) : 0
-                            pullSourceCombo.currentIndex = sourceIndex
-                            newPullTitleField.forceActiveFocus()
+                        visible: canEditPulls()
+                        text: createPullFormOpen ? "Cancel new pull request" : "＋ New pull request"
+                        width: parent.width
+                        height: 38
+                        enabled: !createPullBusy
+                        onClicked: {
+                            createPullFormOpen = !createPullFormOpen
+                            createPullError = ""
+                            if (createPullFormOpen) {
+                                newPullTitleField.text = ""
+                                newPullDescriptionField.text = ""
+                                var names = branchNameList()
+                                var mainIndex = names.indexOf("main")
+                                pullTargetCombo.currentIndex = mainIndex >= 0 ? mainIndex : 0
+                                var sourceIndex = names.indexOf(currentBranch)
+                                if (sourceIndex < 0 || sourceIndex === pullTargetCombo.currentIndex)
+                                    sourceIndex = names.length > 1
+                                        ? (pullTargetCombo.currentIndex === 0 ? 1 : 0) : 0
+                                pullSourceCombo.currentIndex = sourceIndex
+                                newPullTitleField.forceActiveFocus()
+                            }
                         }
                     }
-                }
 
-                Rectangle {
-                    visible: createPullFormOpen
-                    width: parent.width
-                    height: createPullForm.implicitHeight + 24
-                    color: "#f6f8fa"
-                    border.color: "#d0d7de"
-                    radius: 6
-
-                    Column {
-                        id: createPullForm
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 6
-
-                        TextField {
-                            id: newPullTitleField
-                            width: parent.width
-                            placeholderText: "Title, e.g. New voicing for the chorus"
-                            enabled: !createPullBusy
-                        }
-
-                        TextArea {
-                            id: newPullDescriptionField
-                            width: parent.width
-                            height: 54
-                            placeholderText: "Description (optional)"
-                            wrapMode: TextEdit.Wrap
-                            enabled: !createPullBusy
-                        }
-
-                        Text {
-                            text: "Merge changes from"
-                            font.bold: true
-                        }
-
-                        ComboBox {
-                            id: pullSourceCombo
-                            width: parent.width
-                            model: branchNameList()
-                            enabled: !createPullBusy
-                        }
-
-                        Text {
-                            text: "into"
-                            font.bold: true
-                        }
-
-                        ComboBox {
-                            id: pullTargetCombo
-                            width: parent.width
-                            model: branchNameList()
-                            enabled: !createPullBusy
-                        }
-
-                        Text {
-                            visible: projectBranches.length < 2
-                            text: "You need at least two branches. Create one on the branch screen first."
-                            color: "#57606a"
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                            width: parent.width
-                        }
-
-                        Button {
-                            text: createPullBusy ? "Opening..." : "Open pull request"
-                            width: parent.width
-                            height: 36
-                            enabled: !createPullBusy && projectBranches.length >= 2
-                                     && newPullTitleField.text.trim() !== ""
-                            onClicked: createPullRequest(newPullTitleField.text,
-                                                         newPullDescriptionField.text,
-                                                         pullSourceCombo.currentText,
-                                                         pullTargetCombo.currentText)
-                        }
-                    }
-                }
-
-                Text {
-                    visible: createPullError !== ""
-                    text: createPullError
-                    color: "#cf222e"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                Text {
-                    visible: pullsError !== ""
-                    text: pullsError
-                    color: "#cf222e"
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-
-                Text {
-                    visible: pullsLoading
-                    text: "Loading pull requests..."
-                    color: "#57606a"
-                }
-
-                Text {
-                    visible: !pullsLoading && pullsError === "" && pullsList.length === 0
-                    text: pullsFilter === "all" ? "No pull requests yet."
-                                                : "No " + pullsFilter + " pull requests."
-                    color: "#57606a"
-                }
-
-                ListView {
-                    id: pullsListView
-                    width: parent.width
-                    height: createPullFormOpen ? 120 : 360
-                    clip: true
-                    spacing: 8
-                    model: pullsList
-                    ScrollBar.vertical: ScrollBar {}
-
-                    delegate: Rectangle {
-                        width: pullsListView.width
-                        height: pullCardText.implicitHeight + 24
-                        color: pullCardArea.containsMouse ? "#f6f8fa" : "white"
+                    Rectangle {
+                        visible: createPullFormOpen
+                        width: parent.width
+                        height: createPullForm.implicitHeight + 24
+                        color: "#f6f8fa"
                         border.color: "#d0d7de"
                         radius: 6
 
-                        Text {
-                            id: pullCardText
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 12
-                            wrapMode: Text.WordWrap
-                            textFormat: Text.PlainText
-                            font.pixelSize: 12
-                            text: "#" + modelData.number + "  " + modelData.title + "\n"
-                                  + (modelData.source || "(deleted)") + "  →  "
-                                  + (modelData.target || "(deleted)")
-                                  + "   ·   " + modelData.status
-                                  + (modelData.author ? "   ·   " + modelData.author.username : "")
-                        }
-
-                        MouseArea {
-                            id: pullCardArea
+                        Column {
+                            id: createPullForm
                             anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: openPullDetail(modelData.number)
+                            anchors.margins: 12
+                            spacing: 6
+
+                            TextField {
+                                id: newPullTitleField
+                                width: parent.width
+                                placeholderText: "Title, e.g. New voicing for the chorus"
+                                enabled: !createPullBusy
+                            }
+
+                            TextArea {
+                                id: newPullDescriptionField
+                                width: parent.width
+                                height: 54
+                                placeholderText: "Description (optional)"
+                                wrapMode: TextEdit.Wrap
+                                enabled: !createPullBusy
+                            }
+
+                            Text {
+                                text: "Merge changes from"
+                                font.bold: true
+                            }
+
+                            ComboBox {
+                                id: pullSourceCombo
+                                width: parent.width
+                                model: branchNameList()
+                                enabled: !createPullBusy
+                            }
+
+                            Text {
+                                text: "into"
+                                font.bold: true
+                            }
+
+                            ComboBox {
+                                id: pullTargetCombo
+                                width: parent.width
+                                model: branchNameList()
+                                enabled: !createPullBusy
+                            }
+
+                            Text {
+                                visible: projectBranches.length < 2
+                                text: "You need at least two branches. Create one on the branch screen first."
+                                color: "#57606a"
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                width: parent.width
+                            }
+
+                            Button {
+                                text: createPullBusy ? "Opening..." : "Open pull request"
+                                width: parent.width
+                                height: 36
+                                enabled: !createPullBusy && projectBranches.length >= 2
+                                         && newPullTitleField.text.trim() !== ""
+                                onClicked: createPullRequest(newPullTitleField.text,
+                                                             newPullDescriptionField.text,
+                                                             pullSourceCombo.currentText,
+                                                             pullTargetCombo.currentText)
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: createPullError !== ""
+                        text: createPullError
+                        color: "#cf222e"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Text {
+                        visible: pullsError !== ""
+                        text: pullsError
+                        color: "#cf222e"
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+
+                    Text {
+                        visible: pullsLoading
+                        text: "Loading pull requests..."
+                        color: "#57606a"
+                    }
+
+                    Text {
+                        visible: !pullsLoading && pullsError === "" && pullsList.length === 0
+                        text: pullsFilter === "all" ? "No pull requests yet."
+                                                    : "No " + pullsFilter + " pull requests."
+                        color: "#57606a"
+                    }
+
+                    ListView {
+                        id: pullsListView
+                        width: parent.width
+                        height: createPullFormOpen ? 120 : 360
+                        clip: true
+                        spacing: 8
+                        model: pullsList
+                        ScrollBar.vertical: ScrollBar {}
+
+                        delegate: Rectangle {
+                            width: pullsListView.width
+                            height: pullCardText.implicitHeight + 24
+                            color: pullCardArea.containsMouse ? "#f6f8fa" : "white"
+                            border.color: "#d0d7de"
+                            radius: 6
+
+                            Text {
+                                id: pullCardText
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 12
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
+                                font.pixelSize: 12
+                                text: "#" + modelData.number + "  " + modelData.title + "\n"
+                                      + (modelData.source || "(deleted)") + "  →  "
+                                      + (modelData.target || "(deleted)")
+                                      + "   ·   " + modelData.status
+                                      + (modelData.author ? "   ·   " + modelData.author.username : "")
+                            }
+
+                            MouseArea {
+                                id: pullCardArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: openPullDetail(modelData.number)
+                            }
                         }
                     }
                 }
@@ -3988,256 +4053,295 @@ MuseScore {
             }
 
             // LIMITED ACCESS
-            Column {
+            Flickable {
+                id: limitedAccessScroll
                 visible: currentScreen === "limitedAccess"
-
                 anchors.fill: parent
-                anchors.margins: 25
-                spacing: 18
+                contentWidth: width
+                contentHeight: limitedAccessScrollColumn.implicitHeight + 50
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Button {
-                    id: limitedAccessBackButton
-                    text: "‹  Back"
-                    flat: true
+                Column {
+                    id: limitedAccessScrollColumn
+                    x: 25
+                    y: 25
+                    width: limitedAccessScroll.width - 50
 
-                    contentItem: Text {
-                        text: limitedAccessBackButton.text
-                        font: limitedAccessBackButton.font
-                        color: limitedAccessBackButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                    spacing: 18
 
-                    onClicked: {
-                        currentScreen = "branches"
-                    }
-                }
+                    Button {
+                        id: limitedAccessBackButton
+                        text: "‹  Back"
+                        flat: true
 
-                Rectangle {
-                    width: parent.width
-                    height: 145
-
-                    color: "#fff8c5"
-                    border.color: "#d4a72c"
-                    radius: 7
-
-                    Column {
-                        anchors.fill: parent
-                        anchors.margins: 15
-                        spacing: 10
-
-                        Text {
-                            text: "🔒  Limited Access"
-                            font.bold: true
-                            font.pixelSize: 16
+                        contentItem: Text {
+                            text: limitedAccessBackButton.text
+                            font: limitedAccessBackButton.font
+                            color: limitedAccessBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
                         }
 
-                        Text {
-                            text: "You don't have direct access to this branch."
-                            color: "#24292f"
-                            wrapMode: Text.WordWrap
-                            width: parent.width
-                        }
-
-                        Text {
-                            text: "This branch requires additional\n"
-                                  + "historical information."
-                            color: "#57606a"
-                            font.pixelSize: 11
+                        onClicked: {
+                            currentScreen = "branches"
                         }
                     }
-                }
 
-                Button {
-                    text: "Request Commit Hashes"
+                    Rectangle {
+                        width: parent.width
+                        height: 145
 
-                    width: parent.width
-                    height: 45
+                        color: "#fff8c5"
+                        border.color: "#d4a72c"
+                        radius: 7
 
-                    onClicked: {
-                        currentScreen = "restrictedCommits"
+                        Column {
+                            anchors.fill: parent
+                            anchors.margins: 15
+                            spacing: 10
+
+                            Text {
+                                text: "🔒  Limited Access"
+                                font.bold: true
+                                font.pixelSize: 16
+                            }
+
+                            Text {
+                                text: "You don't have direct access to this branch."
+                                color: "#24292f"
+                                wrapMode: Text.WordWrap
+                                width: parent.width
+                            }
+
+                            Text {
+                                text: "This branch requires additional\n"
+                                      + "historical information."
+                                color: "#57606a"
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
+
+                    Button {
+                        text: "Request Commit Hashes"
+
+                        width: parent.width
+                        height: 45
+
+                        onClicked: {
+                            currentScreen = "restrictedCommits"
+                        }
                     }
                 }
             }
 
             // RESTRICTED COMMITS
-            Column {
+            Flickable {
+                id: restrictedCommitsScroll
                 visible: currentScreen === "restrictedCommits"
-
                 anchors.fill: parent
-                anchors.margins: 20
-                spacing: 10
+                contentWidth: width
+                contentHeight: restrictedCommitsScrollColumn.implicitHeight + 40
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Button {
-                    id: restrictedCommitsBackButton
-                    text: "‹  Back"
-                    flat: true
+                Column {
+                    id: restrictedCommitsScrollColumn
+                    x: 20
+                    y: 20
+                    width: restrictedCommitsScroll.width - 40
 
-                    contentItem: Text {
-                        text: restrictedCommitsBackButton.text
-                        font: restrictedCommitsBackButton.font
-                        color: restrictedCommitsBackButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                    spacing: 10
+
+                    Button {
+                        id: restrictedCommitsBackButton
+                        text: "‹  Back"
+                        flat: true
+
+                        contentItem: Text {
+                            text: restrictedCommitsBackButton.text
+                            font: restrictedCommitsBackButton.font
+                            color: restrictedCommitsBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: {
+                            currentScreen = "limitedAccess"
+                        }
                     }
-
-                    onClicked: {
-                        currentScreen = "limitedAccess"
-                    }
-                }
-
-                Text {
-                    text: "Commit Hashes"
-                    font.pixelSize: 22
-                    font.bold: true
-                }
-
-                Text {
-                    text: "DONTUSETHISBRANCH"
-                    color: "#57606a"
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 65
-
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "○  9a8b7c6d     Update"
-                        font.pixelSize: 12
+                        text: "Commit Hashes"
+                        font.pixelSize: 22
+                        font.bold: true
                     }
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 65
-
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "○  6e5d4c3b     WIP changes"
-                        font.pixelSize: 12
+                        text: "DONTUSETHISBRANCH"
+                        color: "#57606a"
                     }
-                }
 
-                Rectangle {
-                    width: parent.width
-                    height: 65
+                    Rectangle {
+                        width: parent.width
+                        height: 65
 
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 6
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 6
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: "○  2d1c0b9a     Experimental"
-                        font.pixelSize: 12
+                        Text {
+                            anchors.centerIn: parent
+                            text: "○  9a8b7c6d     Update"
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 65
+
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 6
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "○  6e5d4c3b     WIP changes"
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 65
+
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 6
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "○  2d1c0b9a     Experimental"
+                            font.pixelSize: 12
+                        }
                     }
                 }
             }
 
             // METADATA
-            Column {
+            Flickable {
+                id: metadataScroll
                 visible: currentScreen === "metadata"
-
                 anchors.fill: parent
-                anchors.margins: 25
-                spacing: 12
+                contentWidth: width
+                contentHeight: metadataScrollColumn.implicitHeight + 50
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                onVisibleChanged: if (visible) contentY = 0
 
-                Button {
-                    id: metadataBackButton
-                    text: "‹  Back"
-                    flat: true
+                Column {
+                    id: metadataScrollColumn
+                    x: 25
+                    y: 25
+                    width: metadataScroll.width - 50
 
-                    contentItem: Text {
-                        text: metadataBackButton.text
-                        font: metadataBackButton.font
-                        color: metadataBackButton.hovered ? "#0550ae" : "#0969da"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                    spacing: 12
+
+                    Button {
+                        id: metadataBackButton
+                        text: "‹  Back"
+                        flat: true
+
+                        contentItem: Text {
+                            text: metadataBackButton.text
+                            font: metadataBackButton.font
+                            color: metadataBackButton.hovered ? "#0550ae" : "#0969da"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: {
+                            currentScreen = "home"
+                        }
                     }
-
-                    onClicked: {
-                        currentScreen = "home"
-                    }
-                }
-
-                Text {
-                    text: "Score Metadata"
-                    font.pixelSize: 22
-                    font.bold: true
-                }
-
-                Text {
-                    text: "Information stored with this score."
-                    color: "#57606a"
-                    font.pixelSize: 12
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 55
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 5
 
                     Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        text: "Project       " + (currentProjectName !== "" ? currentProjectName : "My First Score")
-                        font.pixelSize: 12
+                        text: "Score Metadata"
+                        font.pixelSize: 22
+                        font.bold: true
                     }
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 55
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 5
 
                     Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        text: "Branch        " + currentBranch
+                        text: "Information stored with this score."
+                        color: "#57606a"
                         font.pixelSize: 12
                     }
-                }
 
-                Rectangle {
-                    width: parent.width
-                    height: 55
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 5
+                    Rectangle {
+                        width: parent.width
+                        height: 55
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 5
 
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        text: "Commit        " + (hasCommit ? commitShortHash : "none yet")
-                        font.pixelSize: 12
+                        Text {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            text: "Project       " + (currentProjectName !== "" ? currentProjectName : "My First Score")
+                            font.pixelSize: 12
+                        }
                     }
-                }
 
-                Rectangle {
-                    width: parent.width
-                    height: 55
-                    color: "white"
-                    border.color: "#d0d7de"
-                    radius: 5
+                    Rectangle {
+                        width: parent.width
+                        height: 55
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 5
 
-                    Text {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        text: "Message       " + (hasCommit ? commitMessage : "-")
-                        font.pixelSize: 12
+                        Text {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            text: "Branch        " + currentBranch
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 55
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 5
+
+                        Text {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            text: "Commit        " + (hasCommit ? commitShortHash : "none yet")
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 55
+                        color: "white"
+                        border.color: "#d0d7de"
+                        radius: 5
+
+                        Text {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            text: "Message       " + (hasCommit ? commitMessage : "-")
+                            font.pixelSize: 12
+                        }
                     }
                 }
             }
