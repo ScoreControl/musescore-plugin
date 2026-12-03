@@ -16,6 +16,15 @@ MuseScore {
 
     property string currentScreen: "login"
 
+    // ------------------------------------------------------------------
+    // THEME: the website's colors (scorecontrol-website src/app/globals.css)
+    // ------------------------------------------------------------------
+    readonly property color themePrimary: "#5A97BF"      // accents, borders, hover
+    readonly property color themeSecondary: "#3E537E"    // buttons, links
+    readonly property color themeNavbar: "#5C75A9"       // header bar
+    readonly property color themeNavbarText: "#C1DFF3"   // header text
+    readonly property color themePrimaryTint: "#eef4f9"  // light info boxes
+
     // Supabase configuration is retained for legacy password-reset/logout helpers.
     // Never put a secret/service-role key or database URL in this plugin.
     property string supabaseUrl: "https://hlvcdocdmfpdpoigjetx.supabase.co"
@@ -77,6 +86,8 @@ MuseScore {
     property bool mergeBusy: false
     property string mergeStatus: ""
     property var mergeConflicts: []
+    // One-time message shown on Home (e.g. after a commit); cleared when Home is left.
+    property string homeNotice: ""
     property int mergePollNumber: 0
 
     // PULL / HISTORY / BRANCH STATE
@@ -130,40 +141,6 @@ MuseScore {
         id: scoreFileIO
     }
 
-    // LOCAL STASH STATE
-    FileIO {
-        id: stashFileIO
-    }
-    property string stashPrompt: ""          // "", "leave" or "restore"
-    property string stashFromBranch: ""
-    property string stashTargetBranch: ""
-    property var stashContinue: null
-    property var stashTargetInfo: null
-    property bool stashBusy: false
-    property string stashError: ""
-    property bool pendingPullKeepFile: false
-    property bool pendingPullFromStash: false
-    // The branch whose stash is open right now (restored and not replaced since).
-    // Only committing that work deletes the stash.
-    property string restoredStashBranch: ""
-    property string pendingPullDoneText: ""
-
-    // Like the commit export, the stash export starts on a timer rather than
-    // straight from the button click.
-    Timer {
-        id: stashExportTimer
-        interval: 100
-        repeat: false
-        onTriggered: saveStash(stashFromBranch, function(ok, error) {
-            stashBusy = false
-            if (!ok) {
-                stashError = error + " Your work was not saved."
-                return
-            }
-            continueBranchSwitch()
-        })
-    }
-
     property string pendingExportPath: ""
     property var pendingExportCallback: null
     property int exportPollAttempts: 0
@@ -198,6 +175,8 @@ MuseScore {
 
     // PROJECT MEMBERS
     property var projectMembers: []
+    // The owner comes back separately from the member list ({ owner, members }).
+    property var projectOwner: null
     property bool membersLoading: false
     property bool membersBusy: false
     property string membersError: ""
@@ -461,7 +440,6 @@ MuseScore {
         currentProjectRole = String(p.role || p.memberRole || "").toUpperCase()
         currentBranch = p.defaultBranch || (p.head && p.head.name) || "main"
         currentProjectDefaultBranch = p.defaultBranch || "main"
-        restoredStashBranch = ""
         firstCommitMessage = ""
         clearCommit()
         currentScreen = "home"   // the Home screen loads the commit when it opens
@@ -502,7 +480,6 @@ MuseScore {
             currentBranch = (data.branch && data.branch.name) ? data.branch.name
                           : (p.defaultBranch || "main")
             currentProjectDefaultBranch = p.defaultBranch || currentBranch
-            restoredStashBranch = ""
             // Save the commit message for the project's first commit.
             firstCommitMessage = commitMessageField.text.trim()
             resetCreateProjectForm()
@@ -549,6 +526,33 @@ MuseScore {
         return currentProjectRole === "OWNER" || role !== "ADMIN"
     }
 
+    // One line under a member's name on the Members screen (API contract roles).
+    function roleDescription(role) {
+        role = String(role || "").toUpperCase()
+        if (role === "ADMIN") return "Manages members and branches"
+        if (role === "EDITOR") return "Can commit, branch, and merge"
+        if (role === "VIEWER") return "Can view and pull"
+        return ""
+    }
+
+    // The owner (wantOwner = true) or everyone else, for the Members screen.
+    // GET /members returns the owner separately ({ owner: { id, username } });
+    // it's shaped like a member row here so both lists use the same helpers.
+    function membersByRole(wantOwner) {
+        var ownerId = projectOwner ? String(projectOwner.id || "") : ""
+        var out = []
+        if (wantOwner && projectOwner)
+            out.push({ user: projectOwner, userId: ownerId, role: "OWNER" })
+        for (var i = 0; i < projectMembers.length; ++i) {
+            var m = projectMembers[i]
+            var isOwner = projectMemberRole(m) === "OWNER"
+                          || (ownerId !== "" && projectMemberUserId(m) === ownerId)
+            if (isOwner === wantOwner && !(wantOwner && projectOwner))
+                out.push(m)
+        }
+        return out
+    }
+
     // GET /api/projects/:id/members. The API remains authoritative for access.
     function loadProjectMembers() {
         if (currentProjectId === "" || !backendLoggedIn) {
@@ -558,6 +562,7 @@ MuseScore {
         membersLoading = true
         membersError = ""
         projectMembers = []
+        projectOwner = null
         apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId) + "/members",
                    null, function(status, body) {
             membersLoading = false
@@ -568,6 +573,7 @@ MuseScore {
                 return
             }
             var data = body.data || {}
+            projectOwner = data.owner || null
             var list = Array.isArray(data) ? data : data.members
             if (!Array.isArray(list)) {
                 membersError = "The server returned an unexpected member list."
@@ -840,15 +846,15 @@ MuseScore {
                 newCommitMessage.text = ""
                 newCommitDescription.text = ""
                 firstCommitMessage = ""
-                // Committing the restored stash makes it stale, so delete it.
-                // Other work committed on the branch leaves the stash alone.
-                if (restoredStashBranch !== "" && restoredStashBranch === metadata.branch)
-                    deleteStash(restoredStashBranch)
-                restoredStashBranch = ""
                 if (b.name)
                     currentBranch = b.name
                 clearCommit()
                 loadCurrentCommit()
+                // Leave the Commit screen so it's clear the commit went through.
+                homeNotice = "✓  Committed " + (c.shortHash || (c.hash ? c.hash.substring(0, 7) : ""))
+                           + " to " + currentBranch + "."
+                commitStatus = ""
+                currentScreen = "home"
                 return
             }
             var e = body.error || {}
@@ -1514,201 +1520,6 @@ MuseScore {
         })
     }
 
-    // ------------------------------------------------------------------
-    // LOCAL STASH: unfinished work saved on this computer, one per branch.
-    // Files live in the plugin folder:
-    //   scorecontrol-stash-<project id>-<branch>.musicxml   the score
-    //   scorecontrol-stash-<project id>-<branch>.json       which commit it was based on
-    // MusicXML, not .mscz: MuseScore 4 plugins can only export (writeScore),
-    // and .mscz isn't an export format. Commits are MusicXML too.
-    // Nothing is uploaded. A stash is deleted once you commit the restored work.
-    // ------------------------------------------------------------------
-    function pluginFolder() {
-        return Qt.resolvedUrl(".").toString()
-                .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
-    }
-
-    // Branch names may contain "/", which can't go in a file name.
-    function stashBase(branch) {
-        var branchPart = encodeURIComponent(branch || "").replace(/%/g, "~")
-        return pluginFolder() + "/scorecontrol-stash-"
-             + currentProjectId.substring(0, 8) + "-" + branchPart
-    }
-
-    // The saved info for a branch's stash, or null when there is none.
-    function readStashInfo(branch) {
-        if (currentProjectId === "" || !branch)
-            return null
-        var base = stashBase(branch)
-        stashFileIO.source = base + ".musicxml"
-        if (!stashFileIO.exists())
-            return null
-        stashFileIO.source = base + ".json"
-        if (!stashFileIO.exists())
-            return null
-        var info = null
-        try {
-            info = JSON.parse(stashFileIO.read())
-        } catch (e) {
-            return null
-        }
-        if (!info || info.projectId !== currentProjectId)
-            return null
-        return info
-    }
-
-    function hasStash(branch) {
-        return readStashInfo(branch) !== null
-    }
-
-    function deleteStash(branch) {
-        if (currentProjectId === "" || !branch)
-            return
-        var base = stashBase(branch)
-        var paths = [base + ".musicxml", base + ".json"]
-        for (var i = 0; i < paths.length; ++i) {
-            stashFileIO.source = paths[i]
-            if (stashFileIO.exists() && !stashFileIO.remove())
-                console.warn("Could not remove stash file: " + paths[i])
-        }
-    }
-
-    // Every branch switch goes through here. openLatest() pulls the target
-    // branch's latest commit; it runs unless the user restores a stash.
-    function requestBranchSwitch(targetBranch, openLatest) {
-        stashError = ""
-        stashTargetBranch = targetBranch
-        stashFromBranch = currentBranch
-        stashContinue = openLatest
-        stashTargetInfo = null
-        if (targetBranch !== currentBranch && scoreControlPlugin.curScore) {
-            stashPrompt = "leave"
-            return
-        }
-        continueBranchSwitch()
-    }
-
-    // After the "leave" step: offer the target branch's stash, if it has one.
-    function continueBranchSwitch() {
-        stashError = ""
-        var sameBranchOpen = stashTargetBranch === currentBranch && scoreControlPlugin.curScore
-        var info = sameBranchOpen ? null : readStashInfo(stashTargetBranch)
-        if (info) {
-            stashTargetInfo = info
-            stashPrompt = "restore"
-            return
-        }
-        openLatestForSwitch()
-    }
-
-    function openLatestForSwitch() {
-        var openLatest = stashContinue
-        stashPrompt = ""
-        stashContinue = null
-        stashTargetInfo = null
-        if (openLatest)
-            openLatest()
-    }
-
-    function cancelBranchSwitch() {
-        if (stashBusy)
-            return
-        stashPrompt = ""
-        stashContinue = null
-        stashTargetInfo = null
-        stashError = ""
-    }
-
-    function stashAndSwitch() {
-        stashBusy = true
-        stashError = ""
-        stashExportTimer.start()
-    }
-
-    // Saves the open score as this branch's stash. Uses the same export as
-    // committing (exportCurrentScoreForCommit), then copies the MusicXML text
-    // into the stash file.
-    function saveStash(branch, callback) {
-        if (!scoreControlPlugin.curScore) {
-            callback(false, "There is no score open.")
-            return
-        }
-        var info = {
-            projectId: currentProjectId,
-            projectName: currentProjectName,
-            branch: branch,
-            baseHash: hasCommit ? commitHash : "",
-            shortHash: hasCommit ? commitShortHash : "",
-            message: hasCommit ? commitMessage : "",
-            savedAt: new Date().toISOString()
-        }
-        exportCurrentScoreForCommit(function(ok, xml, exportError) {
-            if (!ok) {
-                callback(false, exportError)
-                return
-            }
-            var base = stashBase(branch)
-            stashFileIO.source = base + ".musicxml"
-            if (!stashFileIO.write(xml)) {
-                console.warn("Could not write stash file: " + base + ".musicxml")
-                callback(false, "Couldn't write the saved work to " + base + ".musicxml.")
-                return
-            }
-            stashFileIO.source = base + ".json"
-            if (!stashFileIO.write(JSON.stringify(info))) {
-                callback(false, "Couldn't save which commit the work is based on.")
-                return
-            }
-            callback(true, "")
-        })
-    }
-
-    // Opens the stash instead of the latest commit. The stash is copied to a
-    // temporary file named after the project (like a pulled commit), so
-    // MuseScore shows the project's name. The stash file itself stays put.
-    function restoreStash() {
-        var info = stashTargetInfo || {}
-        var branch = stashTargetBranch
-        stashPrompt = ""
-        stashContinue = null
-        stashTargetInfo = null
-        stashFileIO.source = stashBase(branch) + ".musicxml"
-        var xml = stashFileIO.exists() ? stashFileIO.read() : ""
-        if (xml === "") {
-            failPull("Couldn't read your saved work for " + branch + ".")
-            return
-        }
-        var openPath = pluginFolder() + "/" + pullFileName("MUSICXML")
-        scoreFileIO.source = openPath
-        if (!scoreFileIO.write(xml)) {
-            failPull("Couldn't prepare your saved work for opening.")
-            return
-        }
-        pendingPullFromStash = true
-        pendingPullDoneText = "Restored your unfinished work on " + branch + "."
-        pullBusy = true
-        pullStatus = "Opening your unfinished work..."
-        beginPullReplacement(openPath, branch, info.baseHash || "",
-            { hash: info.baseHash || "", shortHash: info.shortHash || "",
-              message: info.message || "", createdAt: null })
-    }
-
-    function discardStashAndOpenLatest() {
-        deleteStash(stashTargetBranch)
-        if (restoredStashBranch === stashTargetBranch)
-            restoredStashBranch = ""
-        openLatestForSwitch()
-    }
-
-    // Downloaded scores are named after the project, so saving one in
-    // MuseScore always suggests the same file instead of a new one.
-    function pullFileName(format) {
-        var name = (currentProjectName || "").replace(/[\\\/:*?"<>|]+/g, "_").trim()
-        if (name === "" || name.charAt(0) === ".")
-            name = "score"
-        return name + (format === "MSCZ" ? ".mscz" : ".musicxml")
-    }
-
     function openBranchCommit(branchName) {
         branchName = (branchName || "").trim()
         if (branchName === "")
@@ -1724,8 +1535,7 @@ MuseScore {
             branchesError = "This branch has no commits to pull."
             return
         }
-        var headHash = branch.headHash
-        requestBranchSwitch(branchName, function() { pullCommit(headHash, branchName) })
+        pullCommit(branch.headHash, branchName)
     }
 
     function failPull(message) {
@@ -1800,7 +1610,8 @@ MuseScore {
                         }
                         var tempPath = Qt.resolvedUrl(".").toString()
                                 .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
-                                + "/" + pullFileName(primary.format)
+                                + "/scorecontrol-pull-" + Date.now()
+                                + (primary.format === "MSCZ" ? ".mscz" : ".musicxml")
                         scoreFileIO.source = tempPath
                         var wrote = scoreFileIO.write(xml)
                         if (!wrote) {
@@ -1878,11 +1689,8 @@ MuseScore {
     function finishPullReplacement(ok, error) {
         pullReplacementTimer.stop()
         if (!ok) {
-            if (pendingPullPhase === "closing" && !pendingPullKeepFile)
+            if (pendingPullPhase === "closing")
                 removePullFile(pendingPullPath)
-            pendingPullKeepFile = false
-            pendingPullFromStash = false
-            pendingPullDoneText = ""
             failPull(error)
             pendingPullPath = ""
             pendingPullBranch = ""
@@ -1894,14 +1702,7 @@ MuseScore {
             return
         }
 
-        if (!pendingPullKeepFile)
-            removePullFile(pendingPullPath)
-        // A restored stash is now the open score; any other pull replaces it.
-        restoredStashBranch = pendingPullFromStash ? pendingPullBranch : ""
-        var doneText = pendingPullDoneText
-        pendingPullKeepFile = false
-        pendingPullFromStash = false
-        pendingPullDoneText = ""
+        removePullFile(pendingPullPath)
         var detail = pendingPullCommit || {}
         currentBranch = pendingPullBranch
         commitHash = detail.hash || pendingPullHash
@@ -1911,11 +1712,11 @@ MuseScore {
         commitDate = formatDate(detail.createdAt)
         commitAuthor = (detail.author && detail.author.username)
             ? detail.author.username : ""
-        hasCommit = commitHash !== ""
+        hasCommit = true
         ++currentCommitLoadGeneration
         commitLoading = false
         pullBusy = false
-        pullStatus = doneText !== "" ? doneText : "Pulled " + commitShortHash + "."
+        pullStatus = "Pulled " + commitShortHash + "."
         skipNextHomeCommitRefresh = true
         pendingPullPath = ""
         pendingPullBranch = ""
@@ -2081,10 +1882,10 @@ MuseScore {
         currentProjectSlug = ""
         currentProjectRole = ""
         currentBranch = "main"
-        restoredStashBranch = ""
         firstCommitMessage = ""
         currentUserId = ""
         projectMembers = []
+        projectOwner = null
         membersLoading = false
         membersBusy = false
         membersError = ""
@@ -2097,34 +1898,53 @@ MuseScore {
             authRequest("/auth/v1/logout", {}, token, function(status, body) {})
     }
 
-    Rectangle {
+    Control {
         anchors.fill: parent
-        color: "#f6f8fa"
+        // Buttons use the website's secondary color with white text.
+        palette.button: themeSecondary
+        palette.buttonText: "#ffffff"
+        palette.highlight: themePrimary
+        background: Rectangle { color: "#f6f8fa" }
 
         // HEADER
         Rectangle {
             id: header
             width: parent.width
             height: 55
-            color: "#24292f"
+            color: themeNavbar
 
             Row {
                 anchors.fill: parent
                 anchors.leftMargin: 15
                 spacing: 10
 
-                Text {
+                // The website's logo (images/navbar_trebleclef.png next to this
+                // file). Falls back to a treble clef character if it's missing.
+                Image {
+                    id: headerLogo
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "●"
-                    color: "white"
-                    font.pixelSize: 18
+                    source: Qt.resolvedUrl("images/navbar_trebleclef.png")
+                    height: 36
+                    width: status === Image.Ready ? height * sourceSize.width / sourceSize.height : 0
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                    visible: status === Image.Ready
+                }
+
+                Text {
+                    visible: headerLogo.status !== Image.Ready
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "\u266B"
+                    color: themeNavbarText
+                    font.pixelSize: 20
                 }
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "MuseScore GitHub"
-                    color: "white"
-                    font.pixelSize: 15
+                    text: "Score Control"
+                    color: themeNavbarText
+                    font.pixelSize: 16
                     font.bold: true
                 }
             }
@@ -2217,7 +2037,7 @@ MuseScore {
                     contentItem: Text {
                         text: forgotPasswordButton.text
                         font: forgotPasswordButton.font
-                        color: forgotPasswordButton.hovered ? "#0550ae" : "#0969da"
+                        color: forgotPasswordButton.hovered ? themePrimary : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2245,7 +2065,7 @@ MuseScore {
                     contentItem: Text {
                         text: createAccountButton.text
                         font: createAccountButton.font
-                        color: createAccountButton.hovered ? "#0550ae" : "#0969da"
+                        color: createAccountButton.hovered ? themePrimary : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2259,7 +2079,7 @@ MuseScore {
 
                 Text {
                     text: "Why do I need to log in?"
-                    color: "#0969da"
+                    color: themeSecondary
                     font.pixelSize: 12
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
@@ -2360,7 +2180,7 @@ MuseScore {
                     contentItem: Text {
                         text: backToLoginButton.text
                         font: backToLoginButton.font
-                        color: backToLoginButton.hovered ? "#0550ae" : "#0969da"
+                        color: backToLoginButton.hovered ? themePrimary : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2395,7 +2215,7 @@ MuseScore {
 
                     Text {
                         text: projectsLoading ? "Loading..." : "↻ Refresh"
-                        color: "#0969da"
+                        color: themeSecondary
                         font.pixelSize: 11
                         MouseArea {
                             anchors.fill: parent
@@ -2442,7 +2262,7 @@ MuseScore {
 
                         Text {
                             text: "Retry"
-                            color: "#0969da"
+                            color: themeSecondary
                             font.pixelSize: 12
                             font.bold: true
                             MouseArea {
@@ -2484,7 +2304,7 @@ MuseScore {
                         height: projectCard.implicitHeight + 24
                         radius: 7
                         color: projectCardArea.containsMouse ? "#f6f8fa" : "white"
-                        border.color: modelData.id === currentProjectId ? "#0969da" : "#d0d7de"
+                        border.color: modelData.id === currentProjectId ? themePrimary : "#d0d7de"
                         border.width: modelData.id === currentProjectId ? 2 : 1
 
                         Column {
@@ -2504,7 +2324,7 @@ MuseScore {
                                     text: modelData.name || "(untitled)"
                                     font.pixelSize: 14
                                     font.bold: true
-                                    color: "#0969da"
+                                    color: themeSecondary
                                     elide: Text.ElideRight
                                     width: Math.min(implicitWidth,
                                                     parent.width - roleBadge.width - parent.spacing)
@@ -2595,7 +2415,7 @@ MuseScore {
                     contentItem: Text {
                         text: dashboardLogOutButton.text
                         font: dashboardLogOutButton.font
-                        color: dashboardLogOutButton.hovered ? "#0550ae" : "#0969da"
+                        color: dashboardLogOutButton.hovered ? themePrimary : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2627,7 +2447,7 @@ MuseScore {
                         contentItem: Text {
                             text: createProjectBackButton.text
                             font: createProjectBackButton.font
-                            color: createProjectBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: createProjectBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -2784,7 +2604,7 @@ MuseScore {
                     y: 20
                     width: homeScroll.width - 40
                     // Fetch the real commit every time Home opens.
-                    onVisibleChanged: if (visible) {
+                    onVisibleChanged: if (!visible) { homeNotice = "" } else {
                         if (skipNextHomeCommitRefresh)
                             skipNextHomeCommitRefresh = false
                         else
@@ -2796,7 +2616,7 @@ MuseScore {
 
                     Text {
                         text: "‹  All projects"
-                        color: allProjectsArea.containsMouse ? "#0550ae" : "#0969da"
+                        color: allProjectsArea.containsMouse ? themePrimary : themeSecondary
                         font.pixelSize: 12
                         MouseArea {
                             id: allProjectsArea
@@ -2819,7 +2639,7 @@ MuseScore {
 
                     Text {
                         text: "⑂  " + currentBranch
-                        color: "#0969da"
+                        color: themeSecondary
                         font.pixelSize: 13
                     }
 
@@ -2854,7 +2674,7 @@ MuseScore {
                                 Text {
                                     id: refreshCommit
                                     text: commitLoading ? "Loading..." : "↻ Refresh"
-                                    color: "#0969da"
+                                    color: themeSecondary
                                     font.pixelSize: 11
                                     MouseArea {
                                         anchors.fill: parent
@@ -2919,6 +2739,28 @@ MuseScore {
                                 color: "#57606a"
                                 font.pixelSize: 10
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: homeNotice !== ""
+                        width: parent.width
+                        height: homeNoticeText.implicitHeight + 20
+                        color: "#dafbe1"
+                        border.color: "#4ac26b"
+                        radius: 6
+
+                        Text {
+                            id: homeNoticeText
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 12
+                            wrapMode: Text.WordWrap
+                            text: homeNotice
+                            color: "#1a7f37"
+                            font.pixelSize: 12
+                            font.bold: true
                         }
                     }
 
@@ -3019,7 +2861,7 @@ MuseScore {
                         contentItem: Text {
                             text: logOutButton.text
                             font: logOutButton.font
-                            color: logOutButton.hovered ? "#0550ae" : "#0969da"
+                            color: logOutButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3030,203 +2872,408 @@ MuseScore {
             }
 
             // PROJECT MEMBERS SCREEN
-            ColumnLayout {
+            // One scrolling page: the owner gets its own highlighted card at the
+            // top, collaborators are listed below it, and the add form comes last.
+            // Every card sizes to its content, so nothing stretches or squishes.
+            Flickable {
+                id: membersScroll
                 visible: currentScreen === "members"
-                onVisibleChanged: if (visible) loadProjectMembers()
-
+                onVisibleChanged: if (visible) {
+                    contentY = 0
+                    loadProjectMembers()
+                }
                 anchors.fill: parent
-                anchors.margins: 18
-                spacing: 8
+                contentWidth: width
+                contentHeight: membersColumn.implicitHeight + 36
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
 
-                RowLayout {
-                    Layout.fillWidth: true
+                Column {
+                    id: membersColumn
+                    x: 18
+                    y: 18
+                    width: membersScroll.width - 36
+                    spacing: 10
 
-                    Button {
-                        id: membersBackButton
-                        text: "‹  Back"
-                        flat: true
-
-                        contentItem: Text {
-                            text: membersBackButton.text
-                            font: membersBackButton.font
-                            color: membersBackButton.hovered ? "#0550ae" : "#0969da"
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-
-                        onClicked: currentScreen = "home"
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Project Members"
-                        font.pixelSize: 20
-                        font.bold: true
-                        color: "#24292f"
-                    }
-
-                    Text {
-                        text: membersLoading ? "Loading..." : "↻"
-                        color: "#0969da"
-                        font.pixelSize: 16
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: !membersLoading && !membersBusy
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: loadProjectMembers()
-                        }
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: currentProjectName + "  ·  " + currentProjectRole.toLowerCase()
-                    color: "#57606a"
-                    font.pixelSize: 12
-                    elide: Text.ElideRight
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: membersError !== ""
-                    text: membersError
-                    color: "#cf222e"
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: membersInfo !== ""
-                    text: membersInfo
-                    color: "#1a7f37"
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    visible: canManageProjectMembers()
-                    spacing: 6
-
-                    Text {
-                        text: "Add member"
-                        font.bold: true
-                        color: "#24292f"
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        TextField {
-                            id: memberUsernameField
-                            Layout.fillWidth: true
-                            placeholderText: "Username"
-                            enabled: !membersBusy
-                            onAccepted: addProjectMember(text, addMemberRoleCombo.currentText)
-                        }
-
-                        ComboBox {
-                            id: addMemberRoleCombo
-                            Layout.preferredWidth: 105
-                            model: currentProjectRole === "OWNER"
-                                   ? ["ADMIN", "EDITOR", "VIEWER"]
-                                   : ["EDITOR", "VIEWER"]
-                            enabled: !membersBusy
-                        }
+                    Row {
+                        width: parent.width
 
                         Button {
-                            text: membersBusy ? "..." : "Add"
-                            enabled: !membersBusy
-                            onClicked: addProjectMember(memberUsernameField.text,
-                                                        addMemberRoleCombo.currentText)
+                            id: membersBackButton
+                            text: "‹  Back"
+                            flat: true
+
+                            contentItem: Text {
+                                text: membersBackButton.text
+                                font: membersBackButton.font
+                                color: membersBackButton.hovered ? themePrimary : themeSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            onClicked: currentScreen = "home"
+                        }
+
+                        Item {
+                            width: parent.width - membersBackButton.width - membersRefresh.width
+                            height: 1
+                        }
+
+                        Text {
+                            id: membersRefresh
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: membersLoading ? "Loading..." : "↻ Refresh"
+                            color: themeSecondary
+                            font.pixelSize: 11
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: !membersLoading && !membersBusy
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: loadProjectMembers()
+                            }
                         }
                     }
-                }
 
-                Text {
-                    Layout.fillWidth: true
-                    visible: !membersLoading && membersError === "" && projectMembers.length === 0
-                    text: "No members were returned for this project."
-                    color: "#57606a"
-                    font.pixelSize: 12
-                }
+                    Text {
+                        text: "Project Members"
+                        font.pixelSize: 22
+                        font.bold: true
+                        color: "#24292f"
+                    }
 
-                ListView {
-                    id: projectMembersList
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    spacing: 7
-                    model: projectMembers
-                    visible: projectMembers.length > 0
-                    ScrollBar.vertical: ScrollBar {}
+                    Text {
+                        width: parent.width
+                        text: currentProjectName + "  ·  you are " + currentProjectRole.toLowerCase()
+                        color: "#57606a"
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
 
-                    delegate: Rectangle {
-                        width: projectMembersList.width
-                        height: memberCard.implicitHeight + 20
-                        color: "white"
-                        border.color: "#d0d7de"
-                        radius: 6
+                    Text {
+                        width: parent.width
+                        visible: membersError !== ""
+                        text: membersError
+                        color: "#cf222e"
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
 
-                        Column {
-                            id: memberCard
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 10
-                            spacing: 6
+                    Text {
+                        width: parent.width
+                        visible: membersInfo !== ""
+                        text: membersInfo
+                        color: "#1a7f37"
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
 
-                            RowLayout {
-                                width: parent.width
+                    // OWNER
+                    Text {
+                        visible: membersByRole(true).length > 0
+                        text: "OWNER"
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: "#57606a"
+                    }
+
+                    Repeater {
+                        model: membersByRole(true)
+
+                        delegate: Rectangle {
+                            // Blue outline marks your own card.
+                            property bool isSelf: projectMemberUserId(modelData) === currentUserId
+                            width: membersColumn.width
+                            height: 60
+                            radius: 8
+                            color: themePrimaryTint
+                            border.color: isSelf ? themePrimary : "#d0d7de"
+                            border.width: isSelf ? 2 : 1
+
+                            Rectangle {
+                                id: ownerAvatar
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 36
+                                height: 36
+                                radius: 18
+                                color: themeSecondary
 
                                 Text {
-                                    Layout.fillWidth: true
-                                    text: projectMemberName(modelData)
+                                    anchors.centerIn: parent
+                                    text: projectMemberName(modelData).charAt(0).toUpperCase()
+                                    color: "white"
                                     font.bold: true
+                                    font.pixelSize: 15
+                                }
+                            }
+
+                            Column {
+                                anchors.left: ownerAvatar.right
+                                anchors.leftMargin: 10
+                                anchors.right: ownerBadge.left
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: projectMemberName(modelData)
+                                          + (projectMemberUserId(modelData) === currentUserId ? "  (you)" : "")
+                                    font.bold: true
+                                    font.pixelSize: 13
                                     color: "#24292f"
                                     elide: Text.ElideRight
                                 }
 
                                 Text {
-                                    text: projectMemberRole(modelData).toLowerCase()
-                                    color: "#57606a"
+                                    text: "Full control of the project"
                                     font.pixelSize: 11
+                                    color: "#57606a"
                                 }
                             }
 
-                            RowLayout {
+                            Rectangle {
+                                id: ownerBadge
+                                anchors.right: parent.right
+                                anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: ownerBadgeText.implicitWidth + 16
+                                height: 22
+                                radius: 11
+                                color: themeSecondary
+
+                                Text {
+                                    id: ownerBadgeText
+                                    anchors.centerIn: parent
+                                    text: "★ Owner"
+                                    color: "white"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+                            }
+                        }
+                    }
+
+                    // COLLABORATORS
+                    Text {
+                        topPadding: 6
+                        text: "COLLABORATORS (" + membersByRole(false).length + ")"
+                        font.pixelSize: 10
+                        font.bold: true
+                        color: "#57606a"
+                    }
+
+                    Rectangle {
+                        visible: !membersLoading && membersError === ""
+                                 && membersByRole(false).length === 0
+                        width: parent.width
+                        height: 44
+                        radius: 6
+                        color: "white"
+                        border.color: "#d0d7de"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: canManageProjectMembers()
+                                  ? "No collaborators yet. Add one below."
+                                  : "No collaborators yet."
+                            color: "#57606a"
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Repeater {
+                        model: membersByRole(false)
+
+                        // Same layout as the owner card: avatar | name + what the role
+                        // can do | role pill (a dropdown if you can change it) | action
+                        delegate: Rectangle {
+                            id: memberCardBox
+                            property bool canEdit: canEditProjectMember(modelData)
+                            property bool canRemove: canRemoveProjectMember(modelData)
+                            property bool isSelf: projectMemberUserId(modelData) === currentUserId
+                            property string role: projectMemberRole(modelData)
+                            width: membersColumn.width
+                            height: 64
+                            radius: 8
+                            color: "white"
+                            // Blue outline marks your own card.
+                            border.color: isSelf ? themePrimary : "#d0d7de"
+                            border.width: isSelf ? 2 : 1
+
+                            Rectangle {
+                                id: memberAvatar
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 36
+                                height: 36
+                                radius: 18
+                                color: themePrimary
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: projectMemberName(modelData).charAt(0).toUpperCase()
+                                    color: "white"
+                                    font.bold: true
+                                    font.pixelSize: 15
+                                }
+                            }
+
+                            Column {
+                                anchors.left: memberAvatar.right
+                                anchors.leftMargin: 10
+                                anchors.right: memberRoleArea.left
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: projectMemberName(modelData) + (memberCardBox.isSelf ? "  (you)" : "")
+                                    font.bold: true
+                                    font.pixelSize: 13
+                                    color: "#24292f"
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: roleDescription(memberCardBox.role)
+                                    font.pixelSize: 11
+                                    color: "#57606a"
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            // ROLE: a pill like the owner's, or a same-size dropdown for admins/owner
+                            Item {
+                                id: memberRoleArea
+                                anchors.right: memberActionArea.left
+                                anchors.rightMargin: memberActionArea.width > 0 ? 8 : 0
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: memberCardBox.canEdit ? 100 : memberRolePill.width
+                                height: 26
+
+                                ComboBox {
+                                    id: memberRoleCombo
+                                    palette.button: "#ffffff"
+                                    palette.buttonText: "#24292f"
+                                    visible: memberCardBox.canEdit
+                                    anchors.fill: parent
+                                    font.pixelSize: 12
+                                    model: currentProjectRole === "OWNER"
+                                           ? ["ADMIN", "EDITOR", "VIEWER"]
+                                           : ["EDITOR", "VIEWER"]
+                                    currentIndex: memberRoleCombo.model.indexOf(memberCardBox.role)
+                                    enabled: !membersBusy
+                                    // Picking a new role saves it right away.
+                                    onActivated: {
+                                        if (currentText !== memberCardBox.role)
+                                            updateProjectMemberRole(modelData, currentText)
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: memberRolePill
+                                    visible: !memberCardBox.canEdit
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: memberRoleText.implicitWidth + 20
+                                    height: 24
+                                    radius: 12
+                                    color: themePrimary
+
+                                    Text {
+                                        id: memberRoleText
+                                        anchors.centerIn: parent
+                                        text: memberCardBox.role.charAt(0)
+                                              + memberCardBox.role.substring(1).toLowerCase()
+                                        color: "white"
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                    }
+                                }
+                            }
+
+                            // ACTION: Leave (yourself) or Remove, after the role pill
+                            Item {
+                                id: memberActionArea
+                                anchors.right: parent.right
+                                anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: memberCardBox.canRemove ? 66 : 0
+                                height: 28
+
+                                Button {
+                                    visible: memberCardBox.canRemove
+                                    anchors.fill: parent
+                                    text: memberCardBox.isSelf ? "Leave" : "Remove"
+                                    font.pixelSize: 12
+                                    enabled: !membersBusy
+                                    onClicked: removeProjectMember(modelData)
+                                }
+                            }
+                        }
+                    }
+
+                    // ADD MEMBER
+                    Rectangle {
+                        visible: canManageProjectMembers()
+                        width: parent.width
+                        height: addMemberColumn.implicitHeight + 24
+                        radius: 6
+                        color: "#f6f8fa"
+                        border.color: "#d0d7de"
+
+                        Column {
+                            id: addMemberColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 6
+
+                            Text {
+                                text: "Add a collaborator"
+                                font.bold: true
+                                color: "#24292f"
+                            }
+
+                            TextField {
+                                id: memberUsernameField
+                                width: parent.width
+                                placeholderText: "Username"
+                                enabled: !membersBusy
+                                onAccepted: addProjectMember(text, addMemberRoleCombo.currentText)
+                            }
+
+                            Row {
                                 width: parent.width
                                 spacing: 6
 
                                 ComboBox {
-                                    id: memberRoleCombo
-                                    Layout.fillWidth: true
-                                    visible: canEditProjectMember(modelData)
+
+                                    palette.button: "#ffffff"
+
+                                    palette.buttonText: "#24292f"
+                                    id: addMemberRoleCombo
+                                    width: parent.width - addMemberButton.width - parent.spacing
                                     model: currentProjectRole === "OWNER"
                                            ? ["ADMIN", "EDITOR", "VIEWER"]
                                            : ["EDITOR", "VIEWER"]
-                                    currentIndex: memberRoleCombo.model.indexOf(
-                                                      projectMemberRole(modelData))
                                     enabled: !membersBusy
                                 }
 
                                 Button {
-                                    text: "Save role"
-                                    visible: canEditProjectMember(modelData)
-                                    enabled: !membersBusy
-                                             && memberRoleCombo.currentText !== projectMemberRole(modelData)
-                                    onClicked: updateProjectMemberRole(modelData,
-                                                                       memberRoleCombo.currentText)
-                                }
-
-                                Button {
-                                    text: projectMemberUserId(modelData) === currentUserId
-                                          ? "Leave" : "Remove"
-                                    visible: canRemoveProjectMember(modelData)
-                                    enabled: !membersBusy
-                                    onClicked: removeProjectMember(modelData)
+                                    id: addMemberButton
+                                    width: 80
+                                    text: membersBusy ? "..." : "Add"
+                                    enabled: !membersBusy && memberUsernameField.text.trim() !== ""
+                                    onClicked: addProjectMember(memberUsernameField.text,
+                                                                addMemberRoleCombo.currentText)
                                 }
                             }
                         }
@@ -3262,7 +3309,7 @@ MuseScore {
                         contentItem: Text {
                             text: commitBackButton.text
                             font: commitBackButton.font
-                            color: commitBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: commitBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3385,7 +3432,7 @@ MuseScore {
                         contentItem: Text {
                             text: historyBackButton.text
                             font: historyBackButton.font
-                            color: historyBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: historyBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3435,7 +3482,7 @@ MuseScore {
                             color: "white"
                             border.color: selectedHistoryCommit
                                 && selectedHistoryCommit.hash === modelData.hash
-                                ? "#0969da" : "#d0d7de"
+                                ? themeSecondary : "#d0d7de"
                             border.width: selectedHistoryCommit
                                 && selectedHistoryCommit.hash === modelData.hash ? 2 : 1
                             radius: 6
@@ -3535,7 +3582,7 @@ MuseScore {
                         contentItem: Text {
                             text: branchesBackButton.text
                             font: branchesBackButton.font
-                            color: branchesBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: branchesBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3610,6 +3657,10 @@ MuseScore {
                             }
 
                             ComboBox {
+
+                                palette.button: "#ffffff"
+
+                                palette.buttonText: "#24292f"
                                 id: branchStartCombo
                                 width: parent.width
                                 model: createBranchFormOpen ? branchStartOptions() : []
@@ -3704,7 +3755,7 @@ MuseScore {
                             height: confirming ? 100 : 65
                             color: modelData.archived ? "#f6f8fa" : "white"
                             border.color: modelData.name === currentBranch
-                                ? "#0969da" : "#d0d7de"
+                                ? themeSecondary : "#d0d7de"
                             radius: 6
 
                             Text {
@@ -3717,7 +3768,6 @@ MuseScore {
                                       + (modelData.headHash
                                          ? "Latest: " + modelData.headHash.substring(0, 7)
                                          : "No commits yet")
-                                      + (hasStash(modelData.name) ? "   ·   unfinished work saved" : "")
                                 color: modelData.archived ? "#57606a" : "#24292f"
                                 elide: Text.ElideRight
                                 font.pixelSize: 12
@@ -3770,6 +3820,7 @@ MuseScore {
                                 }
 
                                 Button {
+                                    palette.buttonText: themeSecondary
                                     text: "Cancel"
                                     height: 30
                                     flat: true
@@ -3814,7 +3865,7 @@ MuseScore {
                         contentItem: Text {
                             text: pullsBackButton.text
                             font: pullsBackButton.font
-                            color: pullsBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: pullsBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3832,6 +3883,10 @@ MuseScore {
                         spacing: 8
 
                         ComboBox {
+
+                            palette.button: "#ffffff"
+
+                            palette.buttonText: "#24292f"
                             id: pullsFilterCombo
                             width: parent.width - pullsRefreshButton.width - parent.spacing
                             model: ["open", "merged", "closed", "all"]
@@ -3912,6 +3967,10 @@ MuseScore {
                             }
 
                             ComboBox {
+
+                                palette.button: "#ffffff"
+
+                                palette.buttonText: "#24292f"
                                 id: pullSourceCombo
                                 width: parent.width
                                 model: branchNameList()
@@ -3924,6 +3983,10 @@ MuseScore {
                             }
 
                             ComboBox {
+
+                                palette.button: "#ffffff"
+
+                                palette.buttonText: "#24292f"
                                 id: pullTargetCombo
                                 width: parent.width
                                 model: branchNameList()
@@ -4055,7 +4118,7 @@ MuseScore {
                                 contentItem: Text {
                                     text: pullDetailBackButton.text
                                     font: pullDetailBackButton.font
-                                    color: pullDetailBackButton.hovered ? "#0550ae" : "#0969da"
+                                    color: pullDetailBackButton.hovered ? themePrimary : themeSecondary
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
@@ -4177,11 +4240,7 @@ MuseScore {
                             height: 40
                             text: pullBusy ? "Opening..." : "Open merged score  →"
                             enabled: !pullBusy
-                            onClicked: {
-                                var mergedHash = currentPull.mergeCommitHash
-                                var target = currentPull.target
-                                requestBranchSwitch(target, function() { pullCommit(mergedHash, target) })
-                            }
+                            onClicked: pullCommit(currentPull.mergeCommitHash, currentPull.target)
                         }
 
                         Text {
@@ -4195,6 +4254,7 @@ MuseScore {
                         }
 
                         Button {
+                            palette.buttonText: themeSecondary
                             visible: !!currentPull && currentPull.status !== "merged" && canEditPulls()
                             width: parent.width
                             height: 36
@@ -4213,8 +4273,8 @@ MuseScore {
                             width: parent.width
                             height: pullMergeStatusText.implicitHeight + 20
                             radius: 6
-                            color: mergeConflicts.length > 0 ? "#ffebe9" : "#ddf4ff"
-                            border.color: mergeConflicts.length > 0 ? "#ff8182" : "#54aeff"
+                            color: mergeConflicts.length > 0 ? "#ffebe9" : themePrimaryTint
+                            border.color: mergeConflicts.length > 0 ? "#ff8182" : themePrimary
 
                             Text {
                                 id: pullMergeStatusText
@@ -4387,7 +4447,7 @@ MuseScore {
                         contentItem: Text {
                             text: limitedAccessBackButton.text
                             font: limitedAccessBackButton.font
-                            color: limitedAccessBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: limitedAccessBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -4473,7 +4533,7 @@ MuseScore {
                         contentItem: Text {
                             text: restrictedCommitsBackButton.text
                             font: restrictedCommitsBackButton.font
-                            color: restrictedCommitsBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: restrictedCommitsBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -4569,7 +4629,7 @@ MuseScore {
                         contentItem: Text {
                             text: metadataBackButton.text
                             font: metadataBackButton.font
-                            color: metadataBackButton.hovered ? "#0550ae" : "#0969da"
+                            color: metadataBackButton.hovered ? themePrimary : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -4648,127 +4708,6 @@ MuseScore {
                             anchors.margins: 12
                             text: "Message       " + (hasCommit ? commitTitle(commitMessage) : "-")
                             font.pixelSize: 12
-                        }
-                    }
-                }
-            }
-
-            // STASH PROMPT (shown over any screen during a branch switch)
-            Rectangle {
-                visible: stashPrompt !== ""
-                anchors.fill: parent
-                color: "#99000000"
-                z: 100
-
-                MouseArea {
-                    anchors.fill: parent   // blocks clicks to the screen underneath
-                }
-
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: parent.width - 40
-                    height: stashDialog.implicitHeight + 32
-                    color: "white"
-                    radius: 8
-
-                    Column {
-                        id: stashDialog
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 16
-                        spacing: 10
-
-                        Text {
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            font.pixelSize: 16
-                            font.bold: true
-                            text: stashPrompt === "leave" ? "Save your unfinished work?"
-                                  : "Unfinished work on " + stashTargetBranch
-                        }
-
-                        Text {
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            textFormat: Text.PlainText
-                            font.pixelSize: 12
-                            color: "#57606a"
-                            text: stashPrompt === "leave"
-                                  ? "Before switching to " + stashTargetBranch
-                                    + ", save the open score as unfinished work on "
-                                    + stashFromBranch + "? It stays on this computer and isn't"
-                                    + " uploaded. You can restore it when you come back to "
-                                    + stashFromBranch + "."
-                                  : "You saved unfinished work on " + stashTargetBranch
-                                    + (stashTargetInfo && stashTargetInfo.savedAt
-                                       ? " on " + formatDate(stashTargetInfo.savedAt) : "")
-                                    + (stashTargetInfo && stashTargetInfo.shortHash
-                                       ? ", based on commit " + stashTargetInfo.shortHash : "")
-                                    + ". Restore it, or open the branch's latest commit?"
-                        }
-
-                        Text {
-                            visible: stashError !== ""
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            color: "#cf222e"
-                            font.pixelSize: 12
-                            text: stashError
-                        }
-
-                        // LEAVE: save before switching?
-                        Button {
-                            visible: stashPrompt === "leave"
-                            width: parent.width
-                            height: 38
-                            text: stashBusy ? "Saving..." : "Save and switch"
-                            enabled: !stashBusy
-                            onClicked: stashAndSwitch()
-                        }
-
-                        Button {
-                            visible: stashPrompt === "leave"
-                            width: parent.width
-                            height: 36
-                            text: "Switch without saving"
-                            enabled: !stashBusy
-                            onClicked: continueBranchSwitch()
-                        }
-
-                        // RESTORE: the target branch has a stash
-                        Button {
-                            visible: stashPrompt === "restore"
-                            width: parent.width
-                            height: 38
-                            text: "Restore my work"
-                            onClicked: restoreStash()
-                        }
-
-                        Button {
-                            visible: stashPrompt === "restore"
-                            width: parent.width
-                            height: 36
-                            text: "Open latest commit (keep my saved work)"
-                            onClicked: openLatestForSwitch()
-                        }
-
-                        Button {
-                            visible: stashPrompt === "restore"
-                            width: parent.width
-                            height: 36
-                            text: "Delete saved work and open latest"
-                            onClicked: discardStashAndOpenLatest()
-                        }
-
-                        Button {
-                            visible: stashPrompt === "leave"
-                            width: parent.width
-                            height: 34
-                            flat: true
-                            text: "Cancel"
-                            enabled: !stashBusy
-                            onClicked: cancelBranchSwitch()
                         }
                     }
                 }
