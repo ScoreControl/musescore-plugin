@@ -66,6 +66,8 @@ MuseScore {
     // COMMIT / PULL-REQUEST STATE
     property bool commitBusy: false
     property string commitStatus: ""
+    property string pendingCommitMessage: ""
+    property string exportTestStatus: ""
     property string forkBranchName: ""
     property var pendingCommitMetadata: null
     property string pendingCommitXml: ""
@@ -98,6 +100,13 @@ MuseScore {
         interval: 2500
         repeat: false
         onTriggered: pollMergePullRequest(mergePollNumber)
+    }
+
+    Timer {
+        id: commitExportTimer
+        interval: 100
+        repeat: false
+        onTriggered: exportPendingCommit()
     }
 
     // PROJECT MEMBERS
@@ -609,13 +618,53 @@ MuseScore {
             callback(false, "", "MuseScore could not export this score as MusicXML.")
             return
         }
-        scoreFileIO.source = "file:///" + path
-        var xml = scoreFileIO.read()
-        if (!xml || xml === "") {
-            callback(false, "", "Could not read the exported MusicXML.")
-            return
+        var reader = new XMLHttpRequest()
+        var handled = false
+        function finish(ok, xml, error) {
+            if (handled) return
+            handled = true
+            callback(ok, xml, error)
         }
-        callback(true, xml, "")
+        reader.onreadystatechange = function() {
+            if (reader.readyState !== XMLHttpRequest.DONE)
+                return
+            var xml = reader.responseText || ""
+            if (xml === "") {
+                finish(false, "", "Could not read the exported MusicXML.")
+                return
+            }
+            finish(true, xml, "")
+        }
+        reader.timeout = 30000
+        reader.ontimeout = function() {
+            finish(false, "", "Reading the exported MusicXML timed out.")
+        }
+        reader.onerror = function() {
+            finish(false, "", "Could not read the exported MusicXML.")
+        }
+        reader.open("GET", "file://" + (path.charAt(0) === "/" ? "" : "/") + path)
+        reader.send()
+    }
+
+    function testCurrentScoreExport() {
+        exportTestStatus = "Running plugin MusicXML export..."
+        exportCurrentScoreForCommit(function(ok, xml, error) {
+            if (!ok) {
+                exportTestStatus = "Export failed: " + error
+                return
+            }
+            var rootMatch = xml.match(/<score-(partwise|timewise)\b/)
+            if (!rootMatch) {
+                exportTestStatus = "Export read " + xml.length
+                        + " characters, but has no MusicXML score root."
+                return
+            }
+            var parts = (xml.match(/<score-part\b/g) || []).length
+            var measures = (xml.match(/<measure\b/g) || []).length
+            exportTestStatus = "PASS: " + rootMatch[0].substring(1)
+                    + ", " + xml.length + " chars, " + parts
+                    + " part(s), " + measures + " measures."
+        })
     }
 
     function sendCommitRequest(metadata, xml, idempotencyKey, callback) {
@@ -738,7 +787,13 @@ MuseScore {
         }
         commitBusy = true
         commitError = ""
-        commitStatus = "Checking branch status..."
+        pendingCommitMessage = message
+        commitStatus = "Exporting score..."
+        commitExportTimer.start()
+    }
+
+    function exportPendingCommit() {
+        var message = pendingCommitMessage
         exportCurrentScoreForCommit(function(ok, xml, exportError) {
             if (!ok) {
                 commitBusy = false
@@ -746,6 +801,7 @@ MuseScore {
                 commitError = exportError
                 return
             }
+            commitStatus = "Checking branch status..."
             var scorePath = "sonata.musicxml"
             var localHash = hasCommit ? commitHash : ""
             var syncPath = "/projects/" + encodeURIComponent(currentProjectId) + "/sync"
@@ -2487,6 +2543,22 @@ MuseScore {
                     text: "Commit Changes"
                     font.pixelSize: 22
                     font.bold: true
+                }
+
+                Button {
+                    text: "Test MusicXML Export (no commit)"
+                    width: parent.width
+                    enabled: !commitBusy
+                    onClicked: testCurrentScoreExport()
+                }
+
+                Text {
+                    visible: exportTestStatus !== ""
+                    text: exportTestStatus
+                    wrapMode: Text.WordWrap
+                    color: exportTestStatus.indexOf("PASS:") === 0
+                        ? "#1a7f37" : "#cf222e"
+                    width: parent.width
                 }
 
                 Text {
