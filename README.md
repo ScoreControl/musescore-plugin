@@ -84,6 +84,13 @@ You can check or change this location in **Preferences → General → Folders �
 1. Open a score, so you're on the **Score** tab.
 2. Open the **Plugins** menu and choose the ScoreControl plugin. Its menu entry comes from the plugin's menu path, so it may be listed as **GitHub**.
 
+### 5. Common workflow
+1. Open any MuseScore file (it doesn't matter which since the plugin will create a fresh one)
+2. Log in to the plugin and open a project
+3. Hit the "Switch to a commit" button or "Switch to a branch" button to open up an editable file of that version
+4. Work on that file
+5. Hit commit to commit the file to the project
+
 To give it a keyboard shortcut, select it in **Home → Plugins** and choose **Edit shortcut**.
 
 > [!IMPORTANT]
