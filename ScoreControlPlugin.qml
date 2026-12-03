@@ -141,6 +141,60 @@ MuseScore {
         id: scoreFileIO
     }
 
+    // LOCAL STASH STATE
+    FileIO {
+        id: stashFileIO
+    }
+    property string stashPrompt: ""          // "", "leave" or "restore"
+    property string stashFromBranch: ""
+    property string stashTargetBranch: ""
+    property var stashContinue: null
+    property var stashTargetInfo: null
+    property bool stashBusy: false
+    property string stashError: ""
+    property bool pendingPullKeepFile: false
+    property bool pendingPullFromStash: false
+    // MusicXML of the open score as of the last commit, pull, or restore
+    // (encoding date removed). "" when unknown. Used to tell whether the
+    // score has changes worth saving before a branch switch.
+    property string syncedScoreXml: ""
+    property int baselineExportAttempts: 0
+    property bool switchCheckBusy: false
+    // The branch whose stash is open right now (restored and not replaced since).
+    // Only committing that work deletes the stash.
+    property string restoredStashBranch: ""
+    property string pendingPullDoneText: ""
+
+    // Like the commit export, the stash export starts on a timer rather than
+    // straight from the button click.
+    Timer {
+        id: baselineExportTimer
+        interval: 500
+        repeat: false
+        onTriggered: runBaselineExport()
+    }
+
+    Timer {
+        id: switchCheckTimer
+        interval: 100
+        repeat: false
+        onTriggered: runSwitchCheck()
+    }
+
+    Timer {
+        id: stashExportTimer
+        interval: 100
+        repeat: false
+        onTriggered: saveStash(stashFromBranch, function(ok, error) {
+            stashBusy = false
+            if (!ok) {
+                stashError = error + " Your work was not saved."
+                return
+            }
+            continueBranchSwitch()
+        })
+    }
+
     property string pendingExportPath: ""
     property var pendingExportCallback: null
     property int exportPollAttempts: 0
@@ -440,6 +494,8 @@ MuseScore {
         currentProjectRole = String(p.role || p.memberRole || "").toUpperCase()
         currentBranch = p.defaultBranch || (p.head && p.head.name) || "main"
         currentProjectDefaultBranch = p.defaultBranch || "main"
+        restoredStashBranch = ""
+        syncedScoreXml = ""
         firstCommitMessage = ""
         clearCommit()
         currentScreen = "home"   // the Home screen loads the commit when it opens
@@ -480,6 +536,8 @@ MuseScore {
             currentBranch = (data.branch && data.branch.name) ? data.branch.name
                           : (p.defaultBranch || "main")
             currentProjectDefaultBranch = p.defaultBranch || currentBranch
+            restoredStashBranch = ""
+            syncedScoreXml = ""
             // Save the commit message for the project's first commit.
             firstCommitMessage = commitMessageField.text.trim()
             resetCreateProjectForm()
@@ -845,7 +903,13 @@ MuseScore {
                 commitError = ""
                 newCommitMessage.text = ""
                 newCommitDescription.text = ""
+                syncedScoreXml = normalizeScoreXml(xml)
                 firstCommitMessage = ""
+                // Committing the restored stash makes it stale, so delete it.
+                // Other work committed on the branch leaves the stash alone.
+                if (restoredStashBranch !== "" && restoredStashBranch === metadata.branch)
+                    deleteStash(restoredStashBranch)
+                restoredStashBranch = ""
                 if (b.name)
                     currentBranch = b.name
                 clearCommit()
@@ -1520,6 +1584,265 @@ MuseScore {
         })
     }
 
+    // ------------------------------------------------------------------
+    // LOCAL STASH: unfinished work saved on this computer, one per branch.
+    // Files live in the plugin folder:
+    //   scorecontrol-stash-<project id>-<branch>.musicxml   the score
+    //   scorecontrol-stash-<project id>-<branch>.json       which commit it was based on
+    // MusicXML, not .mscz: MuseScore 4 plugins can only export (writeScore),
+    // and .mscz isn't an export format. Commits are MusicXML too.
+    // Nothing is uploaded. A stash is deleted once you commit the restored work.
+    // ------------------------------------------------------------------
+    function pluginFolder() {
+        return Qt.resolvedUrl(".").toString()
+                .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
+    }
+
+    // Branch names may contain "/", which can't go in a file name.
+    function stashBase(branch) {
+        var branchPart = encodeURIComponent(branch || "").replace(/%/g, "~")
+        return pluginFolder() + "/scorecontrol-stash-"
+             + currentProjectId.substring(0, 8) + "-" + branchPart
+    }
+
+    // The saved info for a branch's stash, or null when there is none.
+    function readStashInfo(branch) {
+        if (currentProjectId === "" || !branch)
+            return null
+        var base = stashBase(branch)
+        stashFileIO.source = base + ".musicxml"
+        if (!stashFileIO.exists())
+            return null
+        stashFileIO.source = base + ".json"
+        if (!stashFileIO.exists())
+            return null
+        var info = null
+        try {
+            info = JSON.parse(stashFileIO.read())
+        } catch (e) {
+            return null
+        }
+        if (!info || info.projectId !== currentProjectId)
+            return null
+        return info
+    }
+
+    function hasStash(branch) {
+        return readStashInfo(branch) !== null
+    }
+
+    function deleteStash(branch) {
+        if (currentProjectId === "" || !branch)
+            return
+        var base = stashBase(branch)
+        var paths = [base + ".musicxml", base + ".json"]
+        for (var i = 0; i < paths.length; ++i) {
+            stashFileIO.source = paths[i]
+            if (stashFileIO.exists() && !stashFileIO.remove())
+                console.warn("Could not remove stash file: " + paths[i])
+        }
+    }
+
+    // Every branch switch goes through here. openLatest() pulls the target
+    // branch's latest commit; it runs unless the user restores a stash.
+    function requestBranchSwitch(targetBranch, openLatest) {
+        stashError = ""
+        stashTargetBranch = targetBranch
+        stashFromBranch = currentBranch
+        stashContinue = openLatest
+        stashTargetInfo = null
+        if (targetBranch !== currentBranch && scoreControlPlugin.curScore) {
+            if (syncedScoreXml === "") {
+                stashPrompt = "leave"   // no record of the last commit or pull to compare with
+                return
+            }
+            switchCheckBusy = true
+            switchCheckTimer.start()
+            return
+        }
+        continueBranchSwitch()
+    }
+
+    // After the "leave" step: offer the target branch's stash, if it has one.
+    function continueBranchSwitch() {
+        stashError = ""
+        var sameBranchOpen = stashTargetBranch === currentBranch && scoreControlPlugin.curScore
+        var info = sameBranchOpen ? null : readStashInfo(stashTargetBranch)
+        if (info) {
+            stashTargetInfo = info
+            stashPrompt = "restore"
+            return
+        }
+        openLatestForSwitch()
+    }
+
+    function openLatestForSwitch() {
+        var openLatest = stashContinue
+        stashPrompt = ""
+        stashContinue = null
+        stashTargetInfo = null
+        if (openLatest)
+            openLatest()
+    }
+
+    function cancelBranchSwitch() {
+        if (stashBusy)
+            return
+        stashPrompt = ""
+        stashContinue = null
+        stashTargetInfo = null
+        stashError = ""
+    }
+
+    // ------------------------------------------------------------------
+    // CHANGE DETECTION: export the open score and compare it with the
+    // version last committed or opened. MuseScore 4 plugins can't ask
+    // whether a score is modified, so this is the reliable way.
+    // ------------------------------------------------------------------
+    function normalizeScoreXml(xml) {
+        return (xml || "").replace(/<encoding-date>[^<]*<\/encoding-date>/g, "").trim()
+    }
+
+    // Called after a pull or restore: remember what the score looks like now.
+    function startBaselineExport() {
+        syncedScoreXml = ""
+        baselineExportAttempts = 0
+        baselineExportTimer.start()
+    }
+
+    function runBaselineExport() {
+        if (!scoreControlPlugin.curScore)
+            return
+        if (pendingExportCallback) {
+            // Another export (e.g. a commit) is running; try again shortly.
+            if (++baselineExportAttempts < 20)
+                baselineExportTimer.start()
+            return
+        }
+        exportCurrentScoreForCommit(function(ok, xml) {
+            if (ok)
+                syncedScoreXml = normalizeScoreXml(xml)
+        })
+    }
+
+    function runSwitchCheck() {
+        if (pendingExportCallback) {
+            switchCheckBusy = false
+            stashPrompt = "leave"   // can't check right now; ask to be safe
+            return
+        }
+        exportCurrentScoreForCommit(function(ok, xml) {
+            switchCheckBusy = false
+            if (ok && syncedScoreXml !== "" && normalizeScoreXml(xml) === syncedScoreXml) {
+                continueBranchSwitch()   // nothing changed since the last commit or pull
+                return
+            }
+            stashPrompt = "leave"
+        })
+    }
+
+    // MuseScore 4 shows its Home screen when the plugin closes the open score.
+    // Ask it to show the score again. The launcher isn't an official plugin API,
+    // so this does nothing on versions that don't offer it.
+    function showScorePage() {
+        try {
+            if (typeof api !== "undefined" && api && api.launcher && api.launcher.open)
+                api.launcher.open("musescore://notation")
+        } catch (e) {
+            console.warn("Could not switch MuseScore to the score page: " + e)
+        }
+    }
+
+    function stashAndSwitch() {
+        stashBusy = true
+        stashError = ""
+        stashExportTimer.start()
+    }
+
+    // Saves the open score as this branch's stash. Uses the same export as
+    // committing (exportCurrentScoreForCommit), then copies the MusicXML text
+    // into the stash file.
+    function saveStash(branch, callback) {
+        if (!scoreControlPlugin.curScore) {
+            callback(false, "There is no score open.")
+            return
+        }
+        var info = {
+            projectId: currentProjectId,
+            projectName: currentProjectName,
+            branch: branch,
+            baseHash: hasCommit ? commitHash : "",
+            shortHash: hasCommit ? commitShortHash : "",
+            message: hasCommit ? commitMessage : "",
+            savedAt: new Date().toISOString()
+        }
+        exportCurrentScoreForCommit(function(ok, xml, exportError) {
+            if (!ok) {
+                callback(false, exportError)
+                return
+            }
+            var base = stashBase(branch)
+            stashFileIO.source = base + ".musicxml"
+            if (!stashFileIO.write(xml)) {
+                console.warn("Could not write stash file: " + base + ".musicxml")
+                callback(false, "Couldn't write the saved work to " + base + ".musicxml.")
+                return
+            }
+            stashFileIO.source = base + ".json"
+            if (!stashFileIO.write(JSON.stringify(info))) {
+                callback(false, "Couldn't save which commit the work is based on.")
+                return
+            }
+            callback(true, "")
+        })
+    }
+
+    // Opens the stash instead of the latest commit. The stash is copied to a
+    // temporary file named after the project (like a pulled commit), so
+    // MuseScore shows the project's name. The stash file itself stays put.
+    function restoreStash() {
+        var info = stashTargetInfo || {}
+        var branch = stashTargetBranch
+        stashPrompt = ""
+        stashContinue = null
+        stashTargetInfo = null
+        stashFileIO.source = stashBase(branch) + ".musicxml"
+        var xml = stashFileIO.exists() ? stashFileIO.read() : ""
+        if (xml === "") {
+            failPull("Couldn't read your saved work for " + branch + ".")
+            return
+        }
+        var openPath = pluginFolder() + "/" + pullFileName("MUSICXML")
+        scoreFileIO.source = openPath
+        if (!scoreFileIO.write(xml)) {
+            failPull("Couldn't prepare your saved work for opening.")
+            return
+        }
+        pendingPullFromStash = true
+        pendingPullDoneText = "Restored your unfinished work on " + branch + "."
+        pullBusy = true
+        pullStatus = "Opening your unfinished work..."
+        beginPullReplacement(openPath, branch, info.baseHash || "",
+            { hash: info.baseHash || "", shortHash: info.shortHash || "",
+              message: info.message || "", createdAt: null })
+    }
+
+    function discardStashAndOpenLatest() {
+        deleteStash(stashTargetBranch)
+        if (restoredStashBranch === stashTargetBranch)
+            restoredStashBranch = ""
+        openLatestForSwitch()
+    }
+
+    // Downloaded scores are named after the project, so saving one in
+    // MuseScore always suggests the same file instead of a new one.
+    function pullFileName(format) {
+        var name = (currentProjectName || "").replace(/[\\\/:*?"<>|]+/g, "_").trim()
+        if (name === "" || name.charAt(0) === ".")
+            name = "score"
+        return name + (format === "MSCZ" ? ".mscz" : ".musicxml")
+    }
+
     function openBranchCommit(branchName) {
         branchName = (branchName || "").trim()
         if (branchName === "")
@@ -1535,7 +1858,8 @@ MuseScore {
             branchesError = "This branch has no commits to pull."
             return
         }
-        pullCommit(branch.headHash, branchName)
+        var headHash = branch.headHash
+        requestBranchSwitch(branchName, function() { pullCommit(headHash, branchName) })
     }
 
     function failPull(message) {
@@ -1610,8 +1934,7 @@ MuseScore {
                         }
                         var tempPath = Qt.resolvedUrl(".").toString()
                                 .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
-                                + "/scorecontrol-pull-" + Date.now()
-                                + (primary.format === "MSCZ" ? ".mscz" : ".musicxml")
+                                + "/" + pullFileName(primary.format)
                         scoreFileIO.source = tempPath
                         var wrote = scoreFileIO.write(xml)
                         if (!wrote) {
@@ -1634,7 +1957,9 @@ MuseScore {
 
         if (pendingPullOriginalScore) {
             pendingPullPhase = "closing"
-            pullStatus = "Waiting for MuseScore to close the current score..."
+            // MuseScore marks opened MusicXML as modified, so it may ask to save.
+            pullStatus = "If MuseScore asks to save the old score, choose \"Don't save\":"
+                       + " ScoreControl already has your committed or saved work."
             scoreControlPlugin.closeScore(pendingPullOriginalScore)
             pullReplacementTimer.start()
         } else {
@@ -1689,8 +2014,11 @@ MuseScore {
     function finishPullReplacement(ok, error) {
         pullReplacementTimer.stop()
         if (!ok) {
-            if (pendingPullPhase === "closing")
+            if (pendingPullPhase === "closing" && !pendingPullKeepFile)
                 removePullFile(pendingPullPath)
+            pendingPullKeepFile = false
+            pendingPullFromStash = false
+            pendingPullDoneText = ""
             failPull(error)
             pendingPullPath = ""
             pendingPullBranch = ""
@@ -1702,7 +2030,14 @@ MuseScore {
             return
         }
 
-        removePullFile(pendingPullPath)
+        if (!pendingPullKeepFile)
+            removePullFile(pendingPullPath)
+        // A restored stash is now the open score; any other pull replaces it.
+        restoredStashBranch = pendingPullFromStash ? pendingPullBranch : ""
+        var doneText = pendingPullDoneText
+        pendingPullKeepFile = false
+        pendingPullFromStash = false
+        pendingPullDoneText = ""
         var detail = pendingPullCommit || {}
         currentBranch = pendingPullBranch
         commitHash = detail.hash || pendingPullHash
@@ -1712,11 +2047,11 @@ MuseScore {
         commitDate = formatDate(detail.createdAt)
         commitAuthor = (detail.author && detail.author.username)
             ? detail.author.username : ""
-        hasCommit = true
+        hasCommit = commitHash !== ""
         ++currentCommitLoadGeneration
         commitLoading = false
         pullBusy = false
-        pullStatus = "Pulled " + commitShortHash + "."
+        pullStatus = doneText !== "" ? doneText : "Pulled " + commitShortHash + "."
         skipNextHomeCommitRefresh = true
         pendingPullPath = ""
         pendingPullBranch = ""
@@ -1726,6 +2061,8 @@ MuseScore {
         pendingPullBaselineScore = null
         pendingPullPhase = ""
         currentScreen = "home"
+        showScorePage()
+        startBaselineExport()
     }
 
     function startSession(body) {
@@ -1882,6 +2219,8 @@ MuseScore {
         currentProjectSlug = ""
         currentProjectRole = ""
         currentBranch = "main"
+        restoredStashBranch = ""
+        syncedScoreXml = ""
         firstCommitMessage = ""
         currentUserId = ""
         projectMembers = []
@@ -3768,6 +4107,7 @@ MuseScore {
                                       + (modelData.headHash
                                          ? "Latest: " + modelData.headHash.substring(0, 7)
                                          : "No commits yet")
+                                      + (hasStash(modelData.name) ? "   ·   unfinished work saved" : "")
                                 color: modelData.archived ? "#57606a" : "#24292f"
                                 elide: Text.ElideRight
                                 font.pixelSize: 12
@@ -4240,7 +4580,11 @@ MuseScore {
                             height: 40
                             text: pullBusy ? "Opening..." : "Open merged score  →"
                             enabled: !pullBusy
-                            onClicked: pullCommit(currentPull.mergeCommitHash, currentPull.target)
+                            onClicked: {
+                                var mergedHash = currentPull.mergeCommitHash
+                                var target = currentPull.target
+                                requestBranchSwitch(target, function() { pullCommit(mergedHash, target) })
+                            }
                         }
 
                         Text {
@@ -4708,6 +5052,152 @@ MuseScore {
                             anchors.margins: 12
                             text: "Message       " + (hasCommit ? commitTitle(commitMessage) : "-")
                             font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+
+            // CHECKING FOR CHANGES (shown while the score is exported for comparison)
+            Rectangle {
+                visible: switchCheckBusy && stashPrompt === ""
+                anchors.fill: parent
+                color: "#66000000"
+                z: 99
+
+                MouseArea { anchors.fill: parent }
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: checkingText.implicitWidth + 40
+                    height: 50
+                    radius: 8
+                    color: "white"
+
+                    Text {
+                        id: checkingText
+                        anchors.centerIn: parent
+                        text: "Checking for unsaved changes..."
+                        font.pixelSize: 12
+                    }
+                }
+            }
+
+            // STASH PROMPT (shown over any screen during a branch switch)
+            Rectangle {
+                visible: stashPrompt !== ""
+                anchors.fill: parent
+                color: "#99000000"
+                z: 100
+
+                MouseArea {
+                    anchors.fill: parent   // blocks clicks to the screen underneath
+                }
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width - 40
+                    height: stashDialog.implicitHeight + 32
+                    color: "white"
+                    radius: 8
+
+                    Column {
+                        id: stashDialog
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 16
+                        spacing: 10
+
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: 16
+                            font.bold: true
+                            text: stashPrompt === "leave" ? "Save your unfinished work?"
+                                  : "Unfinished work on " + stashTargetBranch
+                        }
+
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            font.pixelSize: 12
+                            color: "#57606a"
+                            text: stashPrompt === "leave"
+                                  ? "Before switching to " + stashTargetBranch
+                                    + ", save the open score as unfinished work on "
+                                    + stashFromBranch + "? It stays on this computer and isn't"
+                                    + " uploaded. You can restore it when you come back to "
+                                    + stashFromBranch + "."
+                                  : "You saved unfinished work on " + stashTargetBranch
+                                    + (stashTargetInfo && stashTargetInfo.savedAt
+                                       ? " on " + formatDate(stashTargetInfo.savedAt) : "")
+                                    + (stashTargetInfo && stashTargetInfo.shortHash
+                                       ? ", based on commit " + stashTargetInfo.shortHash : "")
+                                    + ". Restore it, or open the branch's latest commit?"
+                        }
+
+                        Text {
+                            visible: stashError !== ""
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            color: "#cf222e"
+                            font.pixelSize: 12
+                            text: stashError
+                        }
+
+                        // LEAVE: save before switching?
+                        Button {
+                            visible: stashPrompt === "leave"
+                            width: parent.width
+                            height: 38
+                            text: stashBusy ? "Saving..." : "Save and switch"
+                            enabled: !stashBusy
+                            onClicked: stashAndSwitch()
+                        }
+
+                        Button {
+                            visible: stashPrompt === "leave"
+                            width: parent.width
+                            height: 36
+                            text: "Switch without saving"
+                            enabled: !stashBusy
+                            onClicked: continueBranchSwitch()
+                        }
+
+                        // RESTORE: the target branch has a stash
+                        Button {
+                            visible: stashPrompt === "restore"
+                            width: parent.width
+                            height: 38
+                            text: "Restore my work"
+                            onClicked: restoreStash()
+                        }
+
+                        Button {
+                            visible: stashPrompt === "restore"
+                            width: parent.width
+                            height: 36
+                            text: "Open latest commit (keep my saved work)"
+                            onClicked: openLatestForSwitch()
+                        }
+
+                        Button {
+                            visible: stashPrompt === "restore"
+                            width: parent.width
+                            height: 36
+                            text: "Delete saved work and open latest"
+                            onClicked: discardStashAndOpenLatest()
+                        }
+
+                        Button {
+                            visible: stashPrompt === "leave"
+                            width: parent.width
+                            height: 34
+                            flat: true
+                            text: "Cancel"
+                            enabled: !stashBusy
+                            onClicked: cancelBranchSwitch()
                         }
                     }
                 }
