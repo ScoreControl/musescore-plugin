@@ -2651,13 +2651,6 @@ MuseScore {
                         currentScreen = "signup"
                     }
                 }
-
-                Text {
-                    text: "Why do I need to log in?"
-                    color: themeSecondary
-                    font.pixelSize: 12
-                    anchors.horizontalCenter: parent.horizontalCenter
-                }
             }
 
             // SIGN UP SCREEN
