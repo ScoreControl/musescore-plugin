@@ -2,3 +2,5 @@
 scorecontrol-stash-*
 scorecontrol-temp-*.musicxml
 scorecontrol-pull-*
+*.mscx
+*.musicxml
