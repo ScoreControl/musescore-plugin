@@ -94,6 +94,7 @@ MuseScore {
     property string forkBranchName: ""
     property var pendingCommitMetadata: null
     property string pendingCommitXml: ""
+    property string pendingCommitMscx: ""
     property string pendingCommitKey: ""
     property var openPullRequests: []
     property bool pullRequestsLoading: false
@@ -794,6 +795,48 @@ MuseScore {
         return true
     }
 
+    // Locate an existing uncompressed .mscx file for the currently open score.
+    // Works for both standalone .mscx files (including pulled .mscx commits) and
+    // MuseScore 4 "Uncompressed MuseScore folder" saves.
+    function resolveOpenMscxPath() {
+        if (!scoreControlPlugin.curScore)
+            return ""
+        var raw = scoreControlPlugin.curScore.path ? String(scoreControlPlugin.curScore.path).trim() : ""
+        if (raw === "")
+            return ""
+        var clean = raw.replace(/^file:\/\/\/([A-Za-z]:)/, "$1")
+                       .replace(/^file:\/\//, "")
+                       .replace(/\/+$/, "")
+        if (/\.mscx$/i.test(clean)) {
+            scoreFileIO.source = clean
+            return scoreFileIO.exists() ? clean : ""
+        }
+        if (/\.(mscz|musicxml|xml|mxl)$/i.test(clean))
+            return ""
+        var parts = clean.split(/[\\\/]/)
+        var base = parts.length > 0 ? parts[parts.length - 1] : ""
+        if (base !== "") {
+            var nested = clean + "/" + base + ".mscx"
+            scoreFileIO.source = nested
+            if (scoreFileIO.exists())
+                return nested
+        }
+        return ""
+    }
+
+    function readOpenMscxText() {
+        var mscxPath = resolveOpenMscxPath()
+        if (mscxPath === "")
+            return ""
+        scoreFileIO.source = mscxPath
+        if (!scoreFileIO.exists())
+            return ""
+        var content = scoreFileIO.read()
+        if (content && content.indexOf("<museScore") !== -1 && content.indexOf("</museScore>") !== -1)
+            return content
+        return ""
+    }
+
     function exportCurrentScoreForCommit(callback) {
         if (!scoreControlPlugin.curScore) {
             callback(false, "", "There is no score open.")
@@ -803,6 +846,9 @@ MuseScore {
             callback(false, "", "A score export is already in progress.")
             return
         }
+        // Flush any unsaved edits to the open .mscx file before reading it.
+        if (resolveOpenMscxPath() !== "")
+            scoreControlPlugin.cmd("file-save")
         var pluginDir = Qt.resolvedUrl(".").toString()
                 .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
         if (!pluginDir) {
@@ -863,7 +909,7 @@ MuseScore {
         exportOutputTimer.start()
     }
 
-    function sendCommitRequest(metadata, xml, idempotencyKey, callback) {
+    function sendCommitRequest(metadata, xml, mscx, idempotencyKey, callback) {
         var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
         var body = "--" + boundary + "\r\n"
                  + "Content-Disposition: form-data; name=\"metadata\"\r\n\r\n"
@@ -872,7 +918,13 @@ MuseScore {
                  + "Content-Disposition: form-data; name=\"f0\"; filename=\"sonata.musicxml\"\r\n"
                  + "Content-Type: application/vnd.recordare.musicxml+xml\r\n\r\n"
                  + xml + "\r\n"
-                 + "--" + boundary + "--\r\n"
+        if (mscx && mscx !== "") {
+            body += "--" + boundary + "\r\n"
+                  + "Content-Disposition: form-data; name=\"f1\"; filename=\"sonata.mscx\"\r\n"
+                  + "Content-Type: application/xml\r\n\r\n"
+                  + mscx + "\r\n"
+        }
+        body += "--" + boundary + "--\r\n"
 
         var xhr = new XMLHttpRequest()
         var handled = false
@@ -922,11 +974,12 @@ MuseScore {
         xhr.send(body)
     }
 
-    function commitWithMetadata(metadata, xml, idempotencyKey) {
+    function commitWithMetadata(metadata, xml, mscx, idempotencyKey) {
         pendingCommitMetadata = metadata
         pendingCommitXml = xml
+        pendingCommitMscx = mscx || ""
         pendingCommitKey = idempotencyKey
-        sendCommitRequest(metadata, xml, idempotencyKey, function(status, body) {
+        sendCommitRequest(metadata, xml, pendingCommitMscx, idempotencyKey, function(status, body) {
             commitBusy = false
             if (status === 201) {
                 var data = body.data || {}
@@ -1055,16 +1108,22 @@ MuseScore {
                     parentHash = branch.headHash || null
                 }
 
+                var mscxText = readOpenMscxText()
+                var commitFiles = [ { field: "f0", path: scorePath,
+                                      format: "MUSICXML", role: "primary" } ]
+                if (mscxText !== "") {
+                    commitFiles.push({ field: "f1", path: "sonata.mscx",
+                                       format: "MSCX", role: "native" })
+                }
                 var metadata = {
                     branch: currentBranch,
                     parentHash: parentHash,
                     message: message,
                     newBranch: newBranch,
-                    files: [ { field: "f0", path: scorePath,
-                               format: "MUSICXML", role: "primary" } ]
+                    files: commitFiles
                 }
-                commitStatus = "Uploading..."
-                commitWithMetadata(metadata, xml, newIdempotencyKey())
+                commitStatus = mscxText !== "" ? "Uploading MusicXML + MSCX..." : "Uploading..."
+                commitWithMetadata(metadata, xml, mscxText, newIdempotencyKey())
             })
         })
     }
@@ -1088,7 +1147,7 @@ MuseScore {
         commitBusy = true
         commitError = ""
         commitStatus = "Uploading fork..."
-        commitWithMetadata(metadata, pendingCommitXml, newIdempotencyKey())
+        commitWithMetadata(metadata, pendingCommitXml, pendingCommitMscx, newIdempotencyKey())
     }
 
     function loadOpenPullRequests(callback) {
@@ -2072,7 +2131,11 @@ MuseScore {
         var name = (currentProjectName || "").replace(/[\\\/:*?"<>|]+/g, "_").trim()
         if (name === "" || name.charAt(0) === ".")
             name = "score"
-        return name + (format === "MSCZ" ? ".mscz" : ".musicxml")
+        if (format === "MSCZ")
+            return name + ".mscz"
+        if (format === "MSCX")
+            return name + ".mscx"
+        return name + ".musicxml"
     }
 
     function openBranchCommit(branchName) {
@@ -2134,19 +2197,31 @@ MuseScore {
                            ? detailBody.data.commit
                            : (detailBody.commit || {})
                 var files = detail.files || []
-                var primary = null
+                var targetFile = null
                 for (var i = 0; i < files.length; ++i) {
-                    if (files[i].role === "primary") {
-                        primary = files[i]
+                    if (files[i].format === "MSCX" && (files[i].role === "native" || files[i].role === "primary")) {
+                        targetFile = files[i]
                         break
                     }
                 }
-                if (!primary) {
-                    failPull("This commit has no primary score file.")
+                if (!targetFile) {
+                    for (var j = 0; j < files.length; ++j) {
+                        if (files[j].role === "primary") {
+                            targetFile = files[j]
+                            break
+                        }
+                    }
+                }
+                if (!targetFile) {
+                    failPull("This commit has no score file to pull.")
+                    return
+                }
+                if (targetFile.format === "MSCZ") {
+                    failPull("This commit only has a binary .mscz file. Download it from the ScoreControl website.")
                     return
                 }
                 apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
-                           + "/blobs/" + encodeURIComponent(primary.sha256)
+                           + "/blobs/" + encodeURIComponent(targetFile.sha256)
                            + "?encoding=base64", null,
                     function(blobStatus, blobBody) {
                         if (blobStatus !== 200) {
@@ -2159,20 +2234,23 @@ MuseScore {
                             failPull("The server returned an empty score blob.")
                             return
                         }
-                        var xml = Qt.atob(base64)
-                        if (!xml) {
+                        var text = Qt.atob(base64)
+                        if (!text) {
                             failPull("The downloaded score could not be decoded.")
                             return
                         }
                         var tempPath = Qt.resolvedUrl(".").toString()
                                 .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
-                                + "/" + pullFileName(primary.format)
+                                + "/" + pullFileName(targetFile.format)
                         scoreFileIO.source = tempPath
-                        var wrote = scoreFileIO.write(xml)
+                        var wrote = scoreFileIO.write(text)
                         if (!wrote) {
                             failPull("MuseScore could not write the downloaded score.")
                             return
                         }
+                        // Keep pulled .mscx files on disk so curScore.path stays valid
+                        // and the next commit automatically includes the .mscx native file.
+                        pendingPullKeepFile = (targetFile.format === "MSCX")
                         beginPullReplacement(tempPath, branchName, commitHash, detail)
                     })
             })

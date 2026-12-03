@@ -85,11 +85,14 @@ You can check or change this location in **Preferences → General → Folders �
 2. Open the **Plugins** menu and choose the ScoreControl plugin. Its menu entry comes from the plugin's menu path, so it may be listed as **GitHub**.
 
 ### 5. Common workflow
-1. Open any MuseScore file (it doesn't matter which since the plugin will create a fresh one)
-2. Log in to the plugin and open a project
-3. Hit the "Switch to a commit" button or "Switch to a branch" button to open up an editable file of that version
-4. Work on that file
-5. Hit commit to commit the file to the project
+1. Open your score in MuseScore Studio. If you are starting a new project (or editing a `.mscz` / unsaved score), save it once as an uncompressed `.mscx`: **File → Save As → Save to computer → Uncompressed MuseScore folder** (`.mscx`).
+2. Log in to the plugin and open a project.
+3. For an existing project, hit **"Switch to a commit"** or **"Switch to a branch"** to open an editable `.mscx` copy of that version (no need to Save As again).
+4. Work on the score.
+5. Hit **Commit** — the plugin automatically saves your `.mscx`, exports MusicXML, and uploads both to the project.
+
+> [!IMPORTANT]
+> **Save as `.mscx` for full diff & 3-way merge support:** MuseScore 4 plugins can only read plain-text files and cannot export `.mscz` directly. Keeping your score saved as an **Uncompressed MuseScore folder (`.mscx`)** lets the plugin upload native MuseScore metadata alongside MusicXML and enables automatic 3-way merging on pull requests. If your score is not saved as `.mscx`, commits still work but upload MusicXML only.
 
 To give it a keyboard shortcut, select it in **Home → Plugins** and choose **Edit shortcut**.
 
@@ -111,9 +114,9 @@ To give it a keyboard shortcut, select it in **Home → Plugins** and choose **E
 | **Refresh** the current commit | Working |
 | **Score metadata** view: project, branch, commit, and message | Working |
 | **Project members**: list members, add users by username, change roles, remove members, or leave a project | Working |
-| **Commit changes**: exports MusicXML, runs the sync guard, uploads atomically, and handles stale parents/forks | Working |
-| **Merge open pull requests**: fast-forward or merge commit, with conflict guidance and contract error handling | Working |
-| **Pull an older commit**: loads real branch history and downloads the primary MusicXML blob | Working |
+| **Commit changes**: exports MusicXML (plus native `.mscx` when the score is saved as an uncompressed `.mscx`), runs the sync guard, uploads atomically, and handles stale parents/forks | Working |
+| **Merge open pull requests**: fast-forward or 3-way merge commit, with conflict guidance and contract error handling | Working |
+| **Pull an older commit**: loads real branch history and downloads `.mscx` (falling back to primary MusicXML) | Working |
 | **Switch branch**: lists real branches and pulls the selected branch head | Working |
 | **Limited-access branches**: "request commit hashes" flow with sample data | UI only |
 
@@ -151,7 +154,7 @@ Planned work, following the team's plugin API contract:
 - [x] **Auto-branching**: when a commit is out of date or made on an older version, ask for a branch name and commit there
 - [x] **Merge**: merge open pull requests and display contract-defined conflict outcomes
 - [x] **Pull**: load an older commit or a branch head into the open score
-- [ ] **Native `.mscz` snapshots** for exact restores and automatic pull-request score merges
+- [x] **Native `.mscx` snapshots** (when saved as an Uncompressed MuseScore folder) for MuseScore metadata diffs and automatic 3-way pull-request merges
 - [x] **Real history and branch lists** with backend pagination
 - [ ] **Score metadata embedded in the score file** (project, branch, commit hash, message)
 - [ ] **AI commit message suggestions** from `POST /api/projects/:id/commit-message-suggestions`
