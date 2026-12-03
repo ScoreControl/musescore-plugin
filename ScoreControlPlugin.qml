@@ -5,6 +5,7 @@ import MuseScore 3.0
 import FileIO 3.0
 
 MuseScore {
+    id: scoreControlPlugin
     menuPath: "Plugins.GitHub"
     description: "GitHub-style version control for MuseScore"
     version: "0.1"
@@ -67,7 +68,6 @@ MuseScore {
     property bool commitBusy: false
     property string commitStatus: ""
     property string pendingCommitMessage: ""
-    property string exportTestStatus: ""
     property string forkBranchName: ""
     property var pendingCommitMetadata: null
     property string pendingCommitXml: ""
@@ -90,10 +90,16 @@ MuseScore {
     property var selectedHistoryCommit: null
     property bool pullBusy: false
     property string pullStatus: ""
+    property bool skipNextHomeCommitRefresh: false
+    property int currentCommitLoadGeneration: 0
 
     FileIO {
         id: scoreFileIO
     }
+
+    property string pendingExportPath: ""
+    property var pendingExportCallback: null
+    property int exportPollAttempts: 0
 
     Timer {
         id: mergeConflictTimer
@@ -107,6 +113,13 @@ MuseScore {
         interval: 100
         repeat: false
         onTriggered: exportPendingCommit()
+    }
+
+    Timer {
+        id: exportOutputTimer
+        interval: 200
+        repeat: false
+        onTriggered: pollScoreExportOutput()
     }
 
     // PROJECT MEMBERS
@@ -607,64 +620,72 @@ MuseScore {
     }
 
     function exportCurrentScoreForCommit(callback) {
-        if (!curScore) {
+        if (!scoreControlPlugin.curScore) {
             callback(false, "", "There is no score open.")
             return
         }
-        var pluginDir = Qt.resolvedUrl(".").toString().replace(/^file:\/\/\/+/, "")
-        var path = pluginDir + "/scorecontrol-temp-" + Date.now() + ".musicxml"
-        var exported = curScore.writeScore(path, "musicxml")
-        if (exported === false) {
-            callback(false, "", "MuseScore could not export this score as MusicXML.")
+        if (pendingExportCallback) {
+            callback(false, "", "A score export is already in progress.")
             return
         }
-        var reader = new XMLHttpRequest()
-        var handled = false
-        function finish(ok, xml, error) {
-            if (handled) return
-            handled = true
-            callback(ok, xml, error)
+        var pluginDir = Qt.resolvedUrl(".").toString()
+                .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
+        if (!pluginDir) {
+            callback(false, "", "MuseScore could not determine the plugin folder.")
+            return
         }
-        reader.onreadystatechange = function() {
-            if (reader.readyState !== XMLHttpRequest.DONE)
-                return
-            var xml = reader.responseText || ""
-            if (xml === "") {
-                finish(false, "", "Could not read the exported MusicXML.")
-                return
-            }
-            finish(true, xml, "")
+        var path = pluginDir + "/scorecontrol-temp-" + Date.now() + ".musicxml"
+        scoreFileIO.source = path
+        pendingExportPath = path
+        pendingExportCallback = callback
+        exportPollAttempts = 0
+        var exported = scoreControlPlugin.writeScore(scoreControlPlugin.curScore, path, "musicxml")
+        if (exported === false) {
+            finishScoreExport(false, "", "MuseScore could not export this score as MusicXML.")
+            return
         }
-        reader.timeout = 30000
-        reader.ontimeout = function() {
-            finish(false, "", "Reading the exported MusicXML timed out.")
-        }
-        reader.onerror = function() {
-            finish(false, "", "Could not read the exported MusicXML.")
-        }
-        reader.open("GET", "file://" + (path.charAt(0) === "/" ? "" : "/") + path)
-        reader.send()
+        if (commitBusy)
+            commitStatus = "Waiting for MuseScore to write MusicXML..."
+        // MuseScore queues the actual export for the next event-loop turn.
+        // Defer file reads so the queued write can run before checking its output.
+        exportOutputTimer.start()
     }
 
-    function testCurrentScoreExport() {
-        exportTestStatus = "Running plugin MusicXML export..."
-        exportCurrentScoreForCommit(function(ok, xml, error) {
-            if (!ok) {
-                exportTestStatus = "Export failed: " + error
-                return
-            }
+    function finishScoreExport(ok, xml, error) {
+        exportOutputTimer.stop()
+        var callback = pendingExportCallback
+        var path = pendingExportPath
+        pendingExportCallback = null
+        pendingExportPath = ""
+        if (ok && path !== "") {
+            scoreFileIO.source = path
+            if (!scoreFileIO.remove())
+                console.warn("Could not remove temporary MusicXML export: " + path)
+        }
+        if (callback)
+            callback(ok, xml, error)
+    }
+
+    function pollScoreExportOutput() {
+        if (pendingExportPath === "" || !pendingExportCallback)
+            return
+        scoreFileIO.source = pendingExportPath
+        if (scoreFileIO.exists()
+                && (exportPollAttempts === 0 || exportPollAttempts % 5 === 0)) {
+            var xml = scoreFileIO.read()
             var rootMatch = xml.match(/<score-(partwise|timewise)\b/)
-            if (!rootMatch) {
-                exportTestStatus = "Export read " + xml.length
-                        + " characters, but has no MusicXML score root."
+            const closedRoot = /<\/score-(partwise|timewise)\s*>/.test(xml)
+            if (rootMatch && closedRoot) {
+                finishScoreExport(true, xml, "")
                 return
             }
-            var parts = (xml.match(/<score-part\b/g) || []).length
-            var measures = (xml.match(/<measure\b/g) || []).length
-            exportTestStatus = "PASS: " + rootMatch[0].substring(1)
-                    + ", " + xml.length + " chars, " + parts
-                    + " part(s), " + measures + " measures."
-        })
+        }
+        exportPollAttempts++
+        if (exportPollAttempts >= 150) {
+            finishScoreExport(false, "", "MuseScore did not finish writing valid MusicXML within 30 seconds.")
+            return
+        }
+        exportOutputTimer.start()
     }
 
     function sendCommitRequest(metadata, xml, idempotencyKey, callback) {
@@ -1029,11 +1050,14 @@ MuseScore {
     function loadCurrentCommit() {
         if (currentProjectId === "" || !backendLoggedIn)
             return
+        var requestGeneration = ++currentCommitLoadGeneration
         commitLoading = true
         commitError = ""
         var path = "/projects/" + currentProjectId + "/branches/"
                  + encodeURIComponent(currentBranch) + "/commits?limit=1"
         apiRequest("GET", path, null, function(status, body) {
+            if (requestGeneration !== currentCommitLoadGeneration)
+                return
             commitLoading = false
             if (status !== 200) {
                 clearCommit()
@@ -1184,15 +1208,22 @@ MuseScore {
                             return
                         }
                         var tempPath = Qt.resolvedUrl(".").toString()
-                                .replace(/^file:\/\/\/+/, "")
+                                .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
                                 + "/scorecontrol-pull-" + Date.now()
                                 + (primary.format === "MSCZ" ? ".mscz" : ".musicxml")
-                        scoreFileIO.source = "file://" + tempPath
+                        scoreFileIO.source = tempPath
                         var wrote = scoreFileIO.write(xml)
                         if (!wrote) {
                             pullStatus = "MuseScore could not write the downloaded score."
                             return
                         }
+                        var scoreUrl = "file:///" + tempPath.replace(/\\/g, "/")
+                        if (!Qt["openUrlExternally"](scoreUrl)) {
+                            pullStatus = "The downloaded score was saved, but MuseScore could not open it."
+                            return
+                        }
+                        ++currentCommitLoadGeneration
+                        commitLoading = false
                         currentBranch = branchName
                         commitHash = detail.hash || commitHash
                         commitShortHash = detail.shortHash
@@ -1203,7 +1234,7 @@ MuseScore {
                             ? detail.author.username : ""
                         hasCommit = true
                         pullStatus = "Pulled " + commitShortHash + "."
-                        Qt.openUrlExternally("file://" + tempPath)
+                        skipNextHomeCommitRefresh = true
                         currentScreen = "home"
                     })
             })
@@ -2052,7 +2083,10 @@ MuseScore {
                 visible: currentScreen === "home"
                 // Fetch the real commit every time Home opens.
                 onVisibleChanged: if (visible) {
-                    loadCurrentCommit()
+                    if (skipNextHomeCommitRefresh)
+                        skipNextHomeCommitRefresh = false
+                    else
+                        loadCurrentCommit()
                     loadOpenPullRequests()
                 }
 
@@ -2543,22 +2577,6 @@ MuseScore {
                     text: "Commit Changes"
                     font.pixelSize: 22
                     font.bold: true
-                }
-
-                Button {
-                    text: "Test MusicXML Export (no commit)"
-                    width: parent.width
-                    enabled: !commitBusy
-                    onClicked: testCurrentScoreExport()
-                }
-
-                Text {
-                    visible: exportTestStatus !== ""
-                    text: exportTestStatus
-                    wrapMode: Text.WordWrap
-                    color: exportTestStatus.indexOf("PASS:") === 0
-                        ? "#1a7f37" : "#cf222e"
-                    width: parent.width
                 }
 
                 Text {
