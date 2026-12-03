@@ -15,19 +15,19 @@ MuseScore {
 
     property string currentScreen: "login"
 
-    // Supabase configuration is retained for legacy signup/password helpers.
+    // Supabase configuration is retained for legacy password-reset/logout helpers.
     // Never put a secret/service-role key or database URL in this plugin.
     property string supabaseUrl: "https://hlvcdocdmfpdpoigjetx.supabase.co"
     property string supabaseKey: "sb_publishable_xBs_9larGHI3HrkvuRS_Jg_25kMH8M2"
 
     // ------------------------------------------------------------------
     // SCORECONTROL BACKEND
-    // Project operations go through the backend. Password login uses Supabase
-    // Auth directly; the plugin never writes to the database.
+    // Project operations go through the backend. Login uses the website's
+    // `/api/auth/login` payload; the plugin never writes to the database.
     // ------------------------------------------------------------------
-    property string apiBase: "http://localhost:3000/api"
+    property string apiBase: "http://127.0.0.1:3000/api"
     // The backend checks the Origin on state-changing cookie requests.
-    property string apiOrigin: "http://localhost:3000"
+    property string apiOrigin: "http://127.0.0.1:3000"
 
     // ------------------------------------------------------------------
     // PROJECT STATE
@@ -108,7 +108,7 @@ MuseScore {
     property string membersInfo: ""
 
     // ------------------------------------------------------------------
-    // Identity and Supabase tokens are kept in memory.
+    // Identity and legacy Supabase tokens are kept in memory.
     // ------------------------------------------------------------------
     property bool authBusy: false
     property string authError: ""
@@ -151,8 +151,10 @@ MuseScore {
         return "Something went wrong (HTTP " + status + ")."
     }
 
-    // Request to the backend using the existing API cookie session.
-    function apiRequest(method, path, payload, callback) {
+    // The plugin adds client="plugin" to the website login shape. This tells the
+    // API to return tokens and bypass the browser-cookie origin/CSRF check.
+    // rememberMe=false is kept for parity with the website.
+    function websiteLoginRequest(identifier, password, callback) {
         var xhr = new XMLHttpRequest()
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE)
@@ -165,11 +167,51 @@ MuseScore {
             }
             callback(xhr.status, body)
         }
+        xhr.open("POST", apiBase + "/auth/login")
+        xhr.setRequestHeader("Content-Type", "application/json")
+        xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
+        xhr.send(JSON.stringify({
+            identifier: identifier,
+            password: password,
+            rememberMe: false,
+            client: "plugin"
+        }))
+    }
+
+    // Request to the backend using the existing API cookie session.
+    function apiRequest(method, path, payload, callback) {
+        var xhr = new XMLHttpRequest()
+        var handled = false
+        function finish(status, body) {
+            if (handled) return
+            handled = true
+            callback(status, body)
+        }
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            var body = {}
+            try {
+                body = JSON.parse(xhr.responseText)
+            } catch (e) {
+                // empty or non-JSON body
+            }
+            finish(xhr.status, body)
+        }
+        xhr.timeout = 30000
+        xhr.ontimeout = function() {
+            finish(0, { error: { code: "SERVICE_UNAVAILABLE",
+                                 message: "The request timed out. Check the local server." } })
+        }
+        xhr.onerror = function() {
+            finish(0, { error: { code: "SERVICE_UNAVAILABLE",
+                                 message: "Could not reach the local server." } })
+        }
         xhr.open(method, apiBase + path)
         xhr.setRequestHeader("Content-Type", "application/json")
         xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
-        if (apiOrigin !== "")
-            xhr.setRequestHeader("Origin", apiOrigin)
+        if (accessToken !== "")
+            xhr.setRequestHeader("Authorization", "Bearer " + accessToken)
         xhr.send(payload ? JSON.stringify(payload) : null)
     }
 
@@ -232,16 +274,22 @@ MuseScore {
     }
 
     function backendLogIn(email, password, callback) {
-        apiRequest("POST", "/auth/login", { identifier: email, password: password },
-            function(status, body) {
-                backendLoggedIn = (status === 200)
-                callback(backendLoggedIn,
-                         backendLoggedIn ? "" : apiErrorText(status, body))
-            })
+        websiteLoginRequest(email, password, function(status, body) {
+            var data = body.data || {}
+            if (status === 200 && data.accessToken) {
+                accessToken = data.accessToken
+                refreshToken = data.refreshToken || ""
+                var user = data.user || {}
+                currentUserId = user.id || ""
+                userEmail = user.email || user.username || email
+            }
+            backendLoggedIn = (status === 200 && accessToken !== "")
+            callback(backendLoggedIn,
+                     backendLoggedIn ? "" : apiErrorText(status, body))
+        })
     }
 
-    // Keep password login in the same order as main: Supabase first, then the
-    // ScoreControl cookie session, then the project list.
+    // ScoreControl login followed by project loading.
     function routeAfterSignIn(email, password) {
         projectError = ""
         projectsError = ""
@@ -561,23 +609,13 @@ MuseScore {
             callback(false, "", "MuseScore could not export this score as MusicXML.")
             return
         }
-        var reader = new XMLHttpRequest()
-        reader.onreadystatechange = function() {
-            if (reader.readyState !== XMLHttpRequest.DONE)
-                return
-            if (reader.status !== 200 && reader.status !== 0) {
-                callback(false, "", "Could not read the exported MusicXML.")
-                return
-            }
-            var xml = reader.responseText || ""
-            if (xml === "") {
-                callback(false, "", "The exported MusicXML was empty.")
-                return
-            }
-            callback(true, xml, "")
+        scoreFileIO.source = "file:///" + path
+        var xml = scoreFileIO.read()
+        if (!xml || xml === "") {
+            callback(false, "", "Could not read the exported MusicXML.")
+            return
         }
-        reader.open("GET", "file://" + (path.charAt(0) === "/" ? "" : "/") + path, false)
-        reader.send()
+        callback(true, xml, "")
     }
 
     function sendCommitRequest(metadata, xml, idempotencyKey, callback) {
@@ -592,6 +630,12 @@ MuseScore {
                  + "--" + boundary + "--\r\n"
 
         var xhr = new XMLHttpRequest()
+        var handled = false
+        function finish(status, body) {
+            if (handled) return
+            handled = true
+            callback(status, body)
+        }
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE)
                 return
@@ -601,15 +645,35 @@ MuseScore {
             } catch (e) {
                 // empty or non-JSON body
             }
-            callback(xhr.status, response)
+            finish(xhr.status, response)
+        }
+        xhr.timeout = 120000
+        xhr.ontimeout = function() {
+            finish(0, { error: { code: "SERVICE_UNAVAILABLE",
+                                 message: "The commit upload timed out. The commit was not confirmed; retry safely." } })
+        }
+        xhr.onerror = function() {
+            finish(0, { error: { code: "SERVICE_UNAVAILABLE",
+                                 message: "The commit connection failed. The commit was not confirmed; retry safely." } })
+        }
+        xhr.onabort = function() {
+            finish(0, { error: { code: "SERVICE_UNAVAILABLE",
+                                 message: "The commit upload was cancelled." } })
+        }
+        if (xhr.upload) {
+            xhr.upload.onprogress = function(event) {
+                if (event.total > 0)
+                    commitStatus = "Uploading... "
+                        + Math.round(event.loaded * 100 / event.total) + "%"
+            }
         }
         xhr.open("POST", apiBase + "/projects/"
                  + encodeURIComponent(currentProjectId) + "/commits")
         xhr.setRequestHeader("Content-Type", "multipart/form-data; boundary=" + boundary)
         xhr.setRequestHeader("Idempotency-Key", idempotencyKey)
         xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
-        if (apiOrigin !== "")
-            xhr.setRequestHeader("Origin", apiOrigin)
+        if (accessToken !== "")
+            xhr.setRequestHeader("Authorization", "Bearer " + accessToken)
         xhr.send(body)
     }
 
@@ -705,7 +769,7 @@ MuseScore {
                 else if (relation === "empty")
                     parentHash = null
                 else if (relation === "behind" || relation === "unrelated"
-                         || (relation === "none" && branch.headHash)) {
+                         ) {
                     if (!validBranchName(forkBranchName)) {
                         commitBusy = false
                         commitStatus = ""
@@ -716,7 +780,7 @@ MuseScore {
                     parentHash = localHash !== "" ? localHash : branch.headHash
                     newBranch = { name: forkBranchName.trim() }
                 } else if (relation === "none") {
-                    parentHash = null
+                    parentHash = branch.headHash || null
                 }
 
                 var metadata = {
@@ -1177,18 +1241,26 @@ MuseScore {
             return
         }
         authBusy = true
-        authRequest("/auth/v1/token?grant_type=password",
-            { email: email, password: password }, "",
-            function(status, body) {
+        authStage = "Signing in..."
+        backendLogIn(email, password, function(ok, message) {
+            authBusy = false
+            authStage = ""
+            if (!ok) {
+                authError = message
+                return
+            }
+            clearForms()
+            authStage = "Loading your projects..."
+            authBusy = true
+            loadProjects(function(loaded) {
                 authBusy = false
-                if (status !== 200 || !body.access_token) {
-                    authError = errorText(status, body)
-                    return
-                }
-                clearForms()
-                startSession(body)
-                routeAfterSignIn(email, password)
+                authStage = ""
+                if (loaded && userProjects.length === 0)
+                    currentScreen = "createProject"
+                else
+                    currentScreen = "dashboard"
             })
+        })
     }
 
     function requestPasswordReset(email) {
@@ -1328,8 +1400,8 @@ MuseScore {
                     id: loginEmailField
                     width: parent.width
                     height: 42
-                    placeholderText: "Email"
-                    inputMethodHints: Qt.ImhEmailCharactersOnly
+                    placeholderText: "Username or email"
+                    inputMethodHints: Qt.ImhNone
                     enabled: !authBusy
                 }
 

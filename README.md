@@ -25,7 +25,7 @@ Commit versions of your score, browse its history, and work on branches without 
 
 ScoreControl brings Git-style version control to music notation. This repository holds the **MuseScore plugin**: the panel inside MuseScore where you sign in, create a project for your score, and (soon) commit, pull, and switch branches.
 
-The plugin is the client half of ScoreControl. Password login authenticates with Supabase first, then establishes a ScoreControl API cookie session. Signup, password recovery, and project operations use the backend's `/api` routes. The plugin never writes to the database directly.
+The plugin is the client half of ScoreControl. Password login posts `identifier`, `password`, `rememberMe: false`, and `client: "plugin"` to `/api/auth/login`, so the server can issue bearer tokens and exempt the plugin from the website Origin/CSRF check. Signup, password recovery, and project operations use the backend's `/api` routes. The plugin never writes to the database directly.
 
 ```
 ┌──────────────────────┐        HTTPS / JSON        ┌──────────────────────┐
@@ -96,9 +96,9 @@ To give it a keyboard shortcut, select it in **Home → Plugins** and choose **E
 | Feature | Status |
 | --- | --- |
 | **Sign up**: username, email, and password, with the same username rules as the website | Working |
-| **Log in** with email and password (Supabase, then ScoreControl API session) | Working |
+| **Log in** with username or email and password through plugin-mode `/api/auth/login` | Working |
 | **Forgot password**: sends a reset link by email | Working |
-| **Log out**: ends the ScoreControl API and Supabase Auth sessions | Working |
+| **Log out**: ends the ScoreControl API session and clears local auth state | Working |
 | **Create a project** with a name, optional slug, and description; the backend creates an empty `main` branch | Working |
 | **Home screen**: shows the project, the current branch, and the latest commit (hash, message, date, author) from the backend | Working |
 | **Refresh** the current commit | Working |
@@ -202,7 +202,7 @@ The plugin can't reach `apiBase`. Start the backend on `localhost:3000`, or poin
 
 <br>
 
-Check that the backend is running, that `apiBase` points to it, and that `apiOrigin` matches an origin allowed by the backend. Password login authenticates with Supabase before the plugin opens its ScoreControl API session.
+Check that the backend is running and that `apiBase` points to it. Plugin login sends `identifier`, `password`, `rememberMe: false`, and `client: "plugin"` directly to `/api/auth/login`, so the server can exempt it from the browser Origin/CSRF check.
 
 </details>
 
