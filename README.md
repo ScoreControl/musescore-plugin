@@ -97,7 +97,7 @@ You can check or change this location in **Preferences → General → Folders �
 To give it a keyboard shortcut, select it in **Home → Plugins** and choose **Edit shortcut**.
 
 > [!IMPORTANT]
-> For now, the plugin expects the ScoreControl backend at `http://localhost:3000`. Start it before you log in, or project features won't connect. See [Development setup](#development-setup).
+> The plugin connects to the live ScoreControl site at `https://scorecontrol.vercel.app`. To use a backend running on your own computer instead, see [Development setup](#development-setup).
 
 ---
 
@@ -149,7 +149,7 @@ flowchart LR
 
 Planned work, following the team's plugin API contract:
 
-- [x] **Commit**: export the score to MusicXML and upload it with `POST /api/projects/:id/commits`
+- [x] **Commit**: export the score to MusicXML (plus `.mscx` when saved uncompressed) and upload it with `POST /api/projects/:id/commits`
 - [x] **Pre-commit guard**: call `GET /api/projects/:id/sync` and warn when someone else committed first
 - [x] **Auto-branching**: when a commit is out of date or made on an older version, ask for a branch name and commit there
 - [x] **Merge**: merge open pull requests and display contract-defined conflict outcomes
@@ -168,12 +168,12 @@ The whole plugin is one file, **`ScoreControlPlugin.qml`**. Its settings sit at 
 
 | Property | What it is |
 | --- | --- |
-| `apiBase` | Base URL of the ScoreControl backend (default `http://localhost:3000/api`) |
+| `serverOrigin` | The ScoreControl server (default `https://scorecontrol.vercel.app`; use `http://127.0.0.1:3000` for a local backend). `apiBase` and `apiOrigin` are built from it. |
 | `apiOrigin` | The `Origin` header sent with cookie requests; configure it to an origin allowed by the backend. |
 
 **To test locally:**
 
-1. Start the ScoreControl backend so it's listening on `localhost:3000`.
+1. To test against a local backend, start it on `localhost:3000` and set `serverOrigin` to `http://127.0.0.1:3000`.
 2. Install the plugin as described [above](#installing-the-plugin) (a symlink makes this painless).
 3. Restart MuseScore, open a score, and run the plugin.
 
@@ -203,7 +203,7 @@ Check that the `.qml` file is inside the plugins folder set in **Preferences →
 
 <br>
 
-The plugin can't reach `apiBase`. Start the backend on `localhost:3000`, or point `apiBase` at the right host, then log out and log in again.
+The plugin can't reach `apiBase`. Check your internet connection and that https://scorecontrol.vercel.app loads. If you're using a local backend, start it on `localhost:3000` and point `serverOrigin` at it, then log out and log in again.
 
 </details>
 
