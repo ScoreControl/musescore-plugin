@@ -23,7 +23,21 @@ MuseScore {
     readonly property color themeSecondary: "#3E537E"    // buttons, links
     readonly property color themeNavbar: "#5C75A9"       // header bar
     readonly property color themeNavbarText: "#C1DFF3"   // header text
-    readonly property color themePrimaryTint: "#eef4f9"  // light info boxes
+    readonly property color themePrimaryTint: "#e3ecf5"  // light info boxes (--accent-soft)
+    // Full palette from the website redesign (globals.css :root)
+    readonly property color themeBg: "#eef1f6"           // page background (--bg)
+    readonly property color themeSurface: "#ffffff"      // cards (--surface)
+    readonly property color themeSurface2: "#f5f7fb"     // form boxes, hover (--surface-2)
+    readonly property color themeInk: "#141b34"          // main text (--ink)
+    readonly property color themeInk2: "#4a5573"         // secondary text (--ink-2)
+    readonly property color themeInk3: "#7a85a3"         // faint text (--ink-3)
+    readonly property color themeLine: "#d5dbe8"         // borders (--line)
+    readonly property color themeAdd: "#1b7a43"          // success (--add)
+    readonly property color themeAddBg: "#def3e6"        // success background (--add-bg)
+    readonly property color themeDel: "#b3262e"          // errors, delete (--del)
+    readonly property color themeDelBg: "#fde7e8"        // error background (--del-bg)
+    readonly property color themeConf: "#a86408"         // merge conflicts (--conf)
+    readonly property color themeConfBg: "#fdeed0"       // conflict background (--conf-bg)
 
     // Supabase configuration is retained for legacy password-reset/logout helpers.
     // Never put a secret/service-role key or database URL in this plugin.
@@ -1299,7 +1313,7 @@ MuseScore {
     }
 
     function pullStateColor(state) {
-        return state === "open" ? "#1a7f37" : (state === "merged" ? "#8250df" : "#cf222e")
+        return state === "open" ? themeAdd : (state === "merged" ? "#8250df" : themeDel)
     }
 
     function describeScoreChange(c) {
@@ -2243,7 +2257,7 @@ MuseScore {
         palette.button: themeSecondary
         palette.buttonText: "#ffffff"
         palette.highlight: themePrimary
-        background: Rectangle { color: "#f6f8fa" }
+        background: Rectangle { color: themeBg }
 
         // HEADER
         Rectangle {
@@ -2317,7 +2331,7 @@ MuseScore {
                     text: "Connect Your Account"
                     font.pixelSize: 22
                     font.bold: true
-                    color: "#24292f"
+                    color: themeInk
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
 
@@ -2325,7 +2339,7 @@ MuseScore {
                     text: "Log in to save and manage\n"
                           + "your scores with MuseScore."
                     horizontalAlignment: Text.AlignHCenter
-                    color: "#57606a"
+                    color: themeInk2
                     font.pixelSize: 13
                     width: parent.width
                 }
@@ -2352,7 +2366,7 @@ MuseScore {
                 Text {
                     visible: authError !== ""
                     text: authError
-                    color: "#cf222e"
+                    color: themeDel
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
                     width: parent.width
@@ -2360,7 +2374,7 @@ MuseScore {
                 Text {
                     visible: authInfo !== ""
                     text: authInfo
-                    color: "#1a7f37"
+                    color: themeAdd
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
                     width: parent.width
@@ -2376,7 +2390,7 @@ MuseScore {
                     contentItem: Text {
                         text: forgotPasswordButton.text
                         font: forgotPasswordButton.font
-                        color: forgotPasswordButton.hovered ? themePrimary : themeSecondary
+                        color: (forgotPasswordButton.hovered || forgotPasswordButton.down) ? "#ffffff" : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2404,7 +2418,7 @@ MuseScore {
                     contentItem: Text {
                         text: createAccountButton.text
                         font: createAccountButton.font
-                        color: createAccountButton.hovered ? themePrimary : themeSecondary
+                        color: (createAccountButton.hovered || createAccountButton.down) ? "#ffffff" : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2436,7 +2450,7 @@ MuseScore {
                     text: "Create an Account"
                     font.pixelSize: 22
                     font.bold: true
-                    color: "#24292f"
+                    color: themeInk
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
 
@@ -2444,7 +2458,7 @@ MuseScore {
                     text: "Sign up to start saving versions of\n"
                           + "your scores."
                     horizontalAlignment: Text.AlignHCenter
-                    color: "#57606a"
+                    color: themeInk2
                     font.pixelSize: 13
                     width: parent.width
                 }
@@ -2490,7 +2504,7 @@ MuseScore {
                 Text {
                     visible: authError !== ""
                     text: authError
-                    color: "#cf222e"
+                    color: themeDel
                     font.pixelSize: 12
                     wrapMode: Text.WordWrap
                     width: parent.width
@@ -2519,7 +2533,7 @@ MuseScore {
                     contentItem: Text {
                         text: backToLoginButton.text
                         font: backToLoginButton.font
-                        color: backToLoginButton.hovered ? themePrimary : themeSecondary
+                        color: (backToLoginButton.hovered || backToLoginButton.down) ? "#ffffff" : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2549,7 +2563,7 @@ MuseScore {
                         text: "Your Projects"
                         font.pixelSize: 22
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     Text {
@@ -2570,7 +2584,7 @@ MuseScore {
                     text: userProjects.length === 1 ? "1 project, newest first"
                           : userProjects.length + " projects, newest first"
                     visible: userProjects.length > 0
-                    color: "#57606a"
+                    color: themeInk2
                     font.pixelSize: 12
                 }
 
@@ -2579,8 +2593,8 @@ MuseScore {
                     Layout.fillWidth: true
                     visible: projectsError !== ""
                     implicitHeight: dashboardErrorCol.implicitHeight + 24
-                    color: "#ffebe9"
-                    border.color: "#ff8182"
+                    color: themeDelBg
+                    border.color: themeDel
                     radius: 6
 
                     Column {
@@ -2593,7 +2607,7 @@ MuseScore {
 
                         Text {
                             text: projectsError
-                            color: "#cf222e"
+                            color: themeDel
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
                             width: parent.width
@@ -2624,7 +2638,7 @@ MuseScore {
                     Layout.fillWidth: true
                     visible: !projectsLoading && projectsError === "" && userProjects.length === 0
                     text: "You don't have any projects yet."
-                    color: "#57606a"
+                    color: themeInk2
                     font.pixelSize: 13
                     wrapMode: Text.WordWrap
                 }
@@ -2642,8 +2656,8 @@ MuseScore {
                         width: projectList.width
                         height: projectCard.implicitHeight + 24
                         radius: 7
-                        color: projectCardArea.containsMouse ? "#f6f8fa" : "white"
-                        border.color: modelData.id === currentProjectId ? themePrimary : "#d0d7de"
+                        color: projectCardArea.containsMouse ? themeSurface2 : "white"
+                        border.color: modelData.id === currentProjectId ? themePrimary : themeLine
                         border.width: modelData.id === currentProjectId ? 2 : 1
 
                         Column {
@@ -2677,14 +2691,14 @@ MuseScore {
                                     height: roleText.implicitHeight + 4
                                     radius: height / 2
                                     color: "transparent"
-                                    border.color: "#d0d7de"
+                                    border.color: themeLine
 
                                     Text {
                                         id: roleText
                                         anchors.centerIn: parent
                                         text: String(modelData.role || "").toLowerCase()
                                         font.pixelSize: 10
-                                        color: "#57606a"
+                                        color: themeInk2
                                     }
                                 }
                             }
@@ -2692,7 +2706,7 @@ MuseScore {
                             Text {
                                 visible: !!modelData.description
                                 text: modelData.description || ""
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                                 maximumLineCount: 2
@@ -2710,7 +2724,7 @@ MuseScore {
                                         return "⑂ " + branch + "  ·  no commits yet"
                                     return "⑂ " + branch
                                 }
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
                                 width: parent.width
@@ -2719,7 +2733,7 @@ MuseScore {
                             Text {
                                 visible: projectCreatedAt(modelData) > 0
                                 text: "Created " + formatDate(modelData.createdAt || modelData.created_at)
-                                color: "#8c959f"
+                                color: themeInk3
                                 font.pixelSize: 10
                             }
                         }
@@ -2754,7 +2768,7 @@ MuseScore {
                     contentItem: Text {
                         text: dashboardLogOutButton.text
                         font: dashboardLogOutButton.font
-                        color: dashboardLogOutButton.hovered ? themePrimary : themeSecondary
+                        color: (dashboardLogOutButton.hovered || dashboardLogOutButton.down) ? "#ffffff" : themeSecondary
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -2786,7 +2800,7 @@ MuseScore {
                         contentItem: Text {
                             text: createProjectBackButton.text
                             font: createProjectBackButton.font
-                            color: createProjectBackButton.hovered ? themePrimary : themeSecondary
+                            color: (createProjectBackButton.hovered || createProjectBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -2804,7 +2818,7 @@ MuseScore {
                         text: "Create a New Project"
                         font.pixelSize: 22
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     Text {
@@ -2812,14 +2826,14 @@ MuseScore {
                               ? "Start a new project for this score."
                               : "You don't have a project yet.\n"
                                 + "Would you like to create one for this score?"
-                        color: "#57606a"
+                        color: themeInk2
                         font.pixelSize: 13
                     }
 
                     Text {
                         text: "Project name"
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     TextField {
@@ -2838,7 +2852,7 @@ MuseScore {
                     Text {
                         text: "Project slug (optional)"
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     TextField {
@@ -2854,7 +2868,7 @@ MuseScore {
                     Text {
                         text: "Description (optional)"
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     TextField {
@@ -2872,7 +2886,7 @@ MuseScore {
                     Text {
                         text: "Commit message"
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     TextField {
@@ -2888,7 +2902,7 @@ MuseScore {
 
                     Text {
                         text: "Saved for later; project creation starts with an empty main branch."
-                        color: "#57606a"
+                        color: themeInk2
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
                         width: parent.width
@@ -2897,7 +2911,7 @@ MuseScore {
                     Text {
                         visible: projectError !== ""
                         text: projectError
-                        color: "#cf222e"
+                        color: themeDel
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
                         width: parent.width
@@ -2917,7 +2931,7 @@ MuseScore {
 
                     Text {
                         text: "This creates the project with a main branch."
-                        color: "#57606a"
+                        color: themeInk2
                         font.pixelSize: 11
                         horizontalAlignment: Text.AlignHCenter
                         width: parent.width
@@ -2973,7 +2987,7 @@ MuseScore {
                         text: currentProjectName !== "" ? currentProjectName : "My First Score"
                         font.pixelSize: 21
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     Text {
@@ -2987,7 +3001,7 @@ MuseScore {
                         height: commitInfo.implicitHeight + 30   // grows with long messages
 
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 7
 
                         Column {
@@ -3005,7 +3019,7 @@ MuseScore {
                                     text: "CURRENT COMMIT"
                                     font.pixelSize: 10
                                     font.bold: true
-                                    color: "#57606a"
+                                    color: themeInk2
                                     width: parent.width - refreshCommit.width
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
@@ -3027,7 +3041,7 @@ MuseScore {
                             Text {
                                 visible: commitError !== ""
                                 text: commitError
-                                color: "#cf222e"
+                                color: themeDel
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                                 width: parent.width
@@ -3038,7 +3052,7 @@ MuseScore {
                                 visible: commitError === "" && !hasCommit && !commitLoading
                                 text: "No commits yet on " + currentBranch + ".\n"
                                       + "Commit your score to save its first version."
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                                 width: parent.width
@@ -3050,13 +3064,13 @@ MuseScore {
                                 text: commitShortHash
                                 font.bold: true
                                 font.family: "Courier"
-                                color: "#24292f"
+                                color: themeInk
                             }
 
                             Text {
                                 visible: hasCommit
                                 text: "\"" + commitTitle(commitMessage) + "\""
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                                 width: parent.width
@@ -3065,7 +3079,7 @@ MuseScore {
                             Text {
                                 visible: hasCommit && commitBody(commitMessage) !== ""
                                 text: commitBody(commitMessage)
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap
                                 textFormat: Text.PlainText
@@ -3075,7 +3089,7 @@ MuseScore {
                             Text {
                                 visible: hasCommit
                                 text: commitDate + (commitAuthor !== "" ? "  ·  " + commitAuthor : "")
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 10
                             }
                         }
@@ -3085,8 +3099,8 @@ MuseScore {
                         visible: homeNotice !== ""
                         width: parent.width
                         height: homeNoticeText.implicitHeight + 20
-                        color: "#dafbe1"
-                        border.color: "#4ac26b"
+                        color: themeAddBg
+                        border.color: themeAdd
                         radius: 6
 
                         Text {
@@ -3097,7 +3111,7 @@ MuseScore {
                             anchors.margins: 12
                             wrapMode: Text.WordWrap
                             text: homeNotice
-                            color: "#1a7f37"
+                            color: themeAdd
                             font.pixelSize: 12
                             font.bold: true
                         }
@@ -3107,13 +3121,13 @@ MuseScore {
                         width: parent.width
                         height: 45
 
-                        color: "#dafbe1"
+                        color: themeAddBg
                         radius: 6
 
                         Text {
                             anchors.centerIn: parent
                             text: "✓  Your score is up to date."
-                            color: "#1a7f37"
+                            color: themeAdd
                             font.pixelSize: 12
                         }
                     }
@@ -3200,7 +3214,7 @@ MuseScore {
                         contentItem: Text {
                             text: logOutButton.text
                             font: logOutButton.font
-                            color: logOutButton.hovered ? themePrimary : themeSecondary
+                            color: (logOutButton.hovered || logOutButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3246,7 +3260,7 @@ MuseScore {
                             contentItem: Text {
                                 text: membersBackButton.text
                                 font: membersBackButton.font
-                                color: membersBackButton.hovered ? themePrimary : themeSecondary
+                                color: (membersBackButton.hovered || membersBackButton.down) ? "#ffffff" : themeSecondary
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
@@ -3278,13 +3292,13 @@ MuseScore {
                         text: "Project Members"
                         font.pixelSize: 22
                         font.bold: true
-                        color: "#24292f"
+                        color: themeInk
                     }
 
                     Text {
                         width: parent.width
                         text: currentProjectName + "  ·  you are " + currentProjectRole.toLowerCase()
-                        color: "#57606a"
+                        color: themeInk2
                         font.pixelSize: 12
                         elide: Text.ElideRight
                     }
@@ -3293,7 +3307,7 @@ MuseScore {
                         width: parent.width
                         visible: membersError !== ""
                         text: membersError
-                        color: "#cf222e"
+                        color: themeDel
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
                     }
@@ -3302,7 +3316,7 @@ MuseScore {
                         width: parent.width
                         visible: membersInfo !== ""
                         text: membersInfo
-                        color: "#1a7f37"
+                        color: themeAdd
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
                     }
@@ -3313,7 +3327,7 @@ MuseScore {
                         text: "OWNER"
                         font.pixelSize: 10
                         font.bold: true
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     Repeater {
@@ -3326,7 +3340,7 @@ MuseScore {
                             height: 60
                             radius: 8
                             color: themePrimaryTint
-                            border.color: isSelf ? themePrimary : "#d0d7de"
+                            border.color: isSelf ? themePrimary : themeLine
                             border.width: isSelf ? 2 : 1
 
                             Rectangle {
@@ -3362,14 +3376,14 @@ MuseScore {
                                           + (projectMemberUserId(modelData) === currentUserId ? "  (you)" : "")
                                     font.bold: true
                                     font.pixelSize: 13
-                                    color: "#24292f"
+                                    color: themeInk
                                     elide: Text.ElideRight
                                 }
 
                                 Text {
                                     text: "Full control of the project"
                                     font.pixelSize: 11
-                                    color: "#57606a"
+                                    color: themeInk2
                                 }
                             }
 
@@ -3401,7 +3415,7 @@ MuseScore {
                         text: "COLLABORATORS (" + membersByRole(false).length + ")"
                         font.pixelSize: 10
                         font.bold: true
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     Rectangle {
@@ -3411,14 +3425,14 @@ MuseScore {
                         height: 44
                         radius: 6
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
 
                         Text {
                             anchors.centerIn: parent
                             text: canManageProjectMembers()
                                   ? "No collaborators yet. Add one below."
                                   : "No collaborators yet."
-                            color: "#57606a"
+                            color: themeInk2
                             font.pixelSize: 12
                         }
                     }
@@ -3439,7 +3453,7 @@ MuseScore {
                             radius: 8
                             color: "white"
                             // Blue outline marks your own card.
-                            border.color: isSelf ? themePrimary : "#d0d7de"
+                            border.color: isSelf ? themePrimary : themeLine
                             border.width: isSelf ? 2 : 1
 
                             Rectangle {
@@ -3474,7 +3488,7 @@ MuseScore {
                                     text: projectMemberName(modelData) + (memberCardBox.isSelf ? "  (you)" : "")
                                     font.bold: true
                                     font.pixelSize: 13
-                                    color: "#24292f"
+                                    color: themeInk
                                     elide: Text.ElideRight
                                 }
 
@@ -3482,7 +3496,7 @@ MuseScore {
                                     width: parent.width
                                     text: roleDescription(memberCardBox.role)
                                     font.pixelSize: 11
-                                    color: "#57606a"
+                                    color: themeInk2
                                     elide: Text.ElideRight
                                 }
                             }
@@ -3499,7 +3513,7 @@ MuseScore {
                                 ComboBox {
                                     id: memberRoleCombo
                                     palette.button: "#ffffff"
-                                    palette.buttonText: "#24292f"
+                                    palette.buttonText: themeInk
                                     visible: memberCardBox.canEdit
                                     anchors.fill: parent
                                     font.pixelSize: 12
@@ -3564,8 +3578,8 @@ MuseScore {
                         width: parent.width
                         height: addMemberColumn.implicitHeight + 24
                         radius: 6
-                        color: "#f6f8fa"
-                        border.color: "#d0d7de"
+                        color: themeSurface2
+                        border.color: themeLine
 
                         Column {
                             id: addMemberColumn
@@ -3578,7 +3592,7 @@ MuseScore {
                             Text {
                                 text: "Add a collaborator"
                                 font.bold: true
-                                color: "#24292f"
+                                color: themeInk
                             }
 
                             TextField {
@@ -3597,7 +3611,7 @@ MuseScore {
 
                                     palette.button: "#ffffff"
 
-                                    palette.buttonText: "#24292f"
+                                    palette.buttonText: themeInk
                                     id: addMemberRoleCombo
                                     width: parent.width - addMemberButton.width - parent.spacing
                                     model: currentProjectRole === "OWNER"
@@ -3648,7 +3662,7 @@ MuseScore {
                         contentItem: Text {
                             text: commitBackButton.text
                             font: commitBackButton.font
-                            color: commitBackButton.hovered ? themePrimary : themeSecondary
+                            color: (commitBackButton.hovered || commitBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3666,7 +3680,7 @@ MuseScore {
 
                     Text {
                         text: "Branch: " + currentBranch
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     Text {
@@ -3703,14 +3717,14 @@ MuseScore {
                         visible: commitError !== ""
                         text: commitError
                         wrapMode: Text.WordWrap
-                        color: "#cf222e"
+                        color: themeDel
                     }
 
                     Text {
                         visible: commitStatus !== ""
                         text: commitStatus
                         wrapMode: Text.WordWrap
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     TextField {
@@ -3771,7 +3785,7 @@ MuseScore {
                         contentItem: Text {
                             text: historyBackButton.text
                             font: historyBackButton.font
-                            color: historyBackButton.hovered ? themePrimary : themeSecondary
+                            color: (historyBackButton.hovered || historyBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3789,14 +3803,14 @@ MuseScore {
 
                     Text {
                         text: "Choose a previous version of this score."
-                        color: "#57606a"
+                        color: themeInk2
                         font.pixelSize: 12
                     }
 
                     Text {
                         visible: historyError !== ""
                         text: historyError
-                        color: "#cf222e"
+                        color: themeDel
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -3804,7 +3818,7 @@ MuseScore {
                     Text {
                         visible: historyLoading
                         text: "Loading history..."
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     ListView {
@@ -3821,7 +3835,7 @@ MuseScore {
                             color: "white"
                             border.color: selectedHistoryCommit
                                 && selectedHistoryCommit.hash === modelData.hash
-                                ? themeSecondary : "#d0d7de"
+                                ? themeSecondary : themeLine
                             border.width: selectedHistoryCommit
                                 && selectedHistoryCommit.hash === modelData.hash ? 2 : 1
                             radius: 6
@@ -3839,7 +3853,7 @@ MuseScore {
                                 }
                                 Text {
                                     text: commitTitle(modelData.message) || "(no message)"
-                                    color: "#57606a"
+                                    color: themeInk2
                                     elide: Text.ElideRight
                                     width: parent.width
                                 }
@@ -3863,7 +3877,7 @@ MuseScore {
                     Text {
                         visible: !historyLoading && historyError === "" && historyCommits.length === 0
                         text: "No commits found on " + currentBranch + "."
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     Button {
@@ -3879,7 +3893,7 @@ MuseScore {
                     Text {
                         visible: pullBusy && pullStatus !== ""
                         text: pullStatus
-                        color: "#57606a"
+                        color: themeInk2
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -3921,7 +3935,7 @@ MuseScore {
                         contentItem: Text {
                             text: branchesBackButton.text
                             font: branchesBackButton.font
-                            color: branchesBackButton.hovered ? themePrimary : themeSecondary
+                            color: (branchesBackButton.hovered || branchesBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -3966,8 +3980,8 @@ MuseScore {
                         visible: createBranchFormOpen
                         width: parent.width
                         height: createBranchForm.implicitHeight + 24
-                        color: "#f6f8fa"
-                        border.color: "#d0d7de"
+                        color: themeSurface2
+                        border.color: themeLine
                         radius: 6
 
                         Column {
@@ -3999,7 +4013,7 @@ MuseScore {
 
                                 palette.button: "#ffffff"
 
-                                palette.buttonText: "#24292f"
+                                palette.buttonText: themeInk
                                 id: branchStartCombo
                                 width: parent.width
                                 model: createBranchFormOpen ? branchStartOptions() : []
@@ -4010,7 +4024,7 @@ MuseScore {
                             Text {
                                 visible: branchStartCombo.count === 0
                                 text: "This project has no commits yet. Commit first, then branch."
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap
                                 width: parent.width
@@ -4031,7 +4045,7 @@ MuseScore {
                     Text {
                         visible: createBranchError !== ""
                         text: createBranchError
-                        color: "#cf222e"
+                        color: themeDel
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -4039,7 +4053,7 @@ MuseScore {
                     Text {
                         visible: createBranchInfo !== ""
                         text: createBranchInfo
-                        color: "#1a7f37"
+                        color: themeAdd
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -4047,7 +4061,7 @@ MuseScore {
                     Text {
                         visible: branchesError !== ""
                         text: branchesError
-                        color: "#cf222e"
+                        color: themeDel
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -4055,13 +4069,13 @@ MuseScore {
                     Text {
                         visible: branchesLoading
                         text: "Loading branches..."
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     Text {
                         visible: pullStatus !== ""
                         text: pullStatus
-                        color: pullStatus.indexOf("Pulled ") === 0 ? "#1a7f37" : "#57606a"
+                        color: pullStatus.indexOf("Pulled ") === 0 ? themeAdd : themeInk2
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -4092,9 +4106,9 @@ MuseScore {
                             property bool confirming: confirmArchiveBranch === modelData.name
                             width: branchesList.width
                             height: confirming ? 100 : 65
-                            color: modelData.archived ? "#f6f8fa" : "white"
+                            color: modelData.archived ? themeSurface2 : "white"
                             border.color: modelData.name === currentBranch
-                                ? themeSecondary : "#d0d7de"
+                                ? themeSecondary : themeLine
                             radius: 6
 
                             Text {
@@ -4108,7 +4122,7 @@ MuseScore {
                                          ? "Latest: " + modelData.headHash.substring(0, 7)
                                          : "No commits yet")
                                       + (hasStash(modelData.name) ? "   ·   unfinished work saved" : "")
-                                color: modelData.archived ? "#57606a" : "#24292f"
+                                color: modelData.archived ? themeInk2 : themeInk
                                 elide: Text.ElideRight
                                 font.pixelSize: 12
                             }
@@ -4147,7 +4161,7 @@ MuseScore {
 
                                 Text {
                                     text: "Remove this branch?"
-                                    color: "#cf222e"
+                                    color: themeDel
                                     font.pixelSize: 12
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
@@ -4160,7 +4174,7 @@ MuseScore {
                                 }
 
                                 Button {
-                                    palette.buttonText: themeSecondary
+                                    palette.buttonText: (hovered || down) ? "#ffffff" : themeSecondary
                                     text: "Cancel"
                                     height: 30
                                     flat: true
@@ -4205,7 +4219,7 @@ MuseScore {
                         contentItem: Text {
                             text: pullsBackButton.text
                             font: pullsBackButton.font
-                            color: pullsBackButton.hovered ? themePrimary : themeSecondary
+                            color: (pullsBackButton.hovered || pullsBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -4226,7 +4240,7 @@ MuseScore {
 
                             palette.button: "#ffffff"
 
-                            palette.buttonText: "#24292f"
+                            palette.buttonText: themeInk
                             id: pullsFilterCombo
                             width: parent.width - pullsRefreshButton.width - parent.spacing
                             model: ["open", "merged", "closed", "all"]
@@ -4275,8 +4289,8 @@ MuseScore {
                         visible: createPullFormOpen
                         width: parent.width
                         height: createPullForm.implicitHeight + 24
-                        color: "#f6f8fa"
-                        border.color: "#d0d7de"
+                        color: themeSurface2
+                        border.color: themeLine
                         radius: 6
 
                         Column {
@@ -4310,7 +4324,7 @@ MuseScore {
 
                                 palette.button: "#ffffff"
 
-                                palette.buttonText: "#24292f"
+                                palette.buttonText: themeInk
                                 id: pullSourceCombo
                                 width: parent.width
                                 model: branchNameList()
@@ -4326,7 +4340,7 @@ MuseScore {
 
                                 palette.button: "#ffffff"
 
-                                palette.buttonText: "#24292f"
+                                palette.buttonText: themeInk
                                 id: pullTargetCombo
                                 width: parent.width
                                 model: branchNameList()
@@ -4336,7 +4350,7 @@ MuseScore {
                             Text {
                                 visible: projectBranches.length < 2
                                 text: "You need at least two branches. Create one on the branch screen first."
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap
                                 width: parent.width
@@ -4359,7 +4373,7 @@ MuseScore {
                     Text {
                         visible: createPullError !== ""
                         text: createPullError
-                        color: "#cf222e"
+                        color: themeDel
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -4367,7 +4381,7 @@ MuseScore {
                     Text {
                         visible: pullsError !== ""
                         text: pullsError
-                        color: "#cf222e"
+                        color: themeDel
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
@@ -4375,14 +4389,14 @@ MuseScore {
                     Text {
                         visible: pullsLoading
                         text: "Loading pull requests..."
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     Text {
                         visible: !pullsLoading && pullsError === "" && pullsList.length === 0
                         text: pullsFilter === "all" ? "No pull requests yet."
                                                     : "No " + pullsFilter + " pull requests."
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     ListView {
@@ -4397,8 +4411,8 @@ MuseScore {
                         delegate: Rectangle {
                             width: pullsListView.width
                             height: pullCardText.implicitHeight + 24
-                            color: pullCardArea.containsMouse ? "#f6f8fa" : "white"
-                            border.color: "#d0d7de"
+                            color: pullCardArea.containsMouse ? themeSurface2 : "white"
+                            border.color: themeLine
                             radius: 6
 
                             Text {
@@ -4458,7 +4472,7 @@ MuseScore {
                                 contentItem: Text {
                                     text: pullDetailBackButton.text
                                     font: pullDetailBackButton.font
-                                    color: pullDetailBackButton.hovered ? themePrimary : themeSecondary
+                                    color: (pullDetailBackButton.hovered || pullDetailBackButton.down) ? "#ffffff" : themeSecondary
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
@@ -4486,13 +4500,13 @@ MuseScore {
                         Text {
                             visible: pullDetailLoading && !currentPull
                             text: "Loading pull request..."
-                            color: "#57606a"
+                            color: themeInk2
                         }
 
                         Text {
                             visible: pullDetailError !== ""
                             text: pullDetailError
-                            color: "#cf222e"
+                            color: themeDel
                             wrapMode: Text.WordWrap
                             width: parent.width
                         }
@@ -4513,7 +4527,7 @@ MuseScore {
                             wrapMode: Text.WordWrap
                             textFormat: Text.PlainText
                             font.pixelSize: 12
-                            color: "#57606a"
+                            color: themeInk2
                             text: !currentPull ? "" :
                                   (currentPull.source || "(deleted branch)") + "  →  "
                                   + (currentPull.target || "(deleted branch)")
@@ -4591,14 +4605,14 @@ MuseScore {
                             visible: pullStatus !== "" && !!currentPull
                                      && currentPull.status === "merged"
                             text: pullStatus
-                            color: "#57606a"
+                            color: themeInk2
                             wrapMode: Text.WordWrap
                             width: parent.width
                             font.pixelSize: 11
                         }
 
                         Button {
-                            palette.buttonText: themeSecondary
+                            palette.buttonText: (hovered || down) ? "#ffffff" : themeSecondary
                             visible: !!currentPull && currentPull.status !== "merged" && canEditPulls()
                             width: parent.width
                             height: 36
@@ -4617,8 +4631,8 @@ MuseScore {
                             width: parent.width
                             height: pullMergeStatusText.implicitHeight + 20
                             radius: 6
-                            color: mergeConflicts.length > 0 ? "#ffebe9" : themePrimaryTint
-                            border.color: mergeConflicts.length > 0 ? "#ff8182" : themePrimary
+                            color: mergeConflicts.length > 0 ? themeConfBg : themePrimaryTint
+                            border.color: mergeConflicts.length > 0 ? themeConf : themePrimary
 
                             Text {
                                 id: pullMergeStatusText
@@ -4628,7 +4642,7 @@ MuseScore {
                                 anchors.margins: 10
                                 wrapMode: Text.WordWrap
                                 font.pixelSize: 12
-                                color: mergeConflicts.length > 0 ? "#cf222e" : "#24292f"
+                                color: mergeConflicts.length > 0 ? themeConf : themeInk
                                 text: mergeStatus
                             }
                         }
@@ -4649,7 +4663,7 @@ MuseScore {
                                 height: conflictText.implicitHeight + 20
                                 radius: 6
                                 color: "white"
-                                border.color: "#ff8182"
+                                border.color: themeConf
 
                                 Text {
                                     id: conflictText
@@ -4682,13 +4696,13 @@ MuseScore {
                         Text {
                             visible: pullChangesLoading
                             text: "Comparing the branches..."
-                            color: "#57606a"
+                            color: themeInk2
                         }
 
                         Text {
                             visible: pullChangesError !== ""
                             text: pullChangesError
-                            color: "#cf222e"
+                            color: themeDel
                             wrapMode: Text.WordWrap
                             width: parent.width
                         }
@@ -4700,7 +4714,7 @@ MuseScore {
                             textFormat: Text.PlainText
                             font.family: "monospace"
                             font.pixelSize: 11
-                            color: "#57606a"
+                            color: themeInk2
                             text: pullChanges ? describeFileChanges(pullChanges.files) : ""
                         }
 
@@ -4709,7 +4723,7 @@ MuseScore {
                             width: parent.width
                             wrapMode: Text.WordWrap
                             font.pixelSize: 12
-                            color: "#57606a"
+                            color: themeInk2
                             text: !pullChanges ? "" :
                                   pullChanges.score.basis === "unchanged"
                                   ? "The score itself didn't change."
@@ -4722,7 +4736,7 @@ MuseScore {
                             visible: !!pullChanges && pullChanges.score.basis === "structural_diff"
                                      && pullChanges.score.changes.length === 0
                             text: "No notation changes found."
-                            color: "#57606a"
+                            color: themeInk2
                             font.pixelSize: 12
                         }
 
@@ -4735,7 +4749,7 @@ MuseScore {
                                 height: changeText.implicitHeight + 16
                                 radius: 6
                                 color: "white"
-                                border.color: "#d0d7de"
+                                border.color: themeLine
 
                                 Text {
                                     id: changeText
@@ -4754,7 +4768,7 @@ MuseScore {
                         Text {
                             visible: !!pullChanges && pullChanges.score.truncated
                             text: "Only the first changes are shown."
-                            color: "#57606a"
+                            color: themeInk2
                             font.pixelSize: 11
                         }
 
@@ -4791,7 +4805,7 @@ MuseScore {
                         contentItem: Text {
                             text: limitedAccessBackButton.text
                             font: limitedAccessBackButton.font
-                            color: limitedAccessBackButton.hovered ? themePrimary : themeSecondary
+                            color: (limitedAccessBackButton.hovered || limitedAccessBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -4805,8 +4819,8 @@ MuseScore {
                         width: parent.width
                         height: 145
 
-                        color: "#fff8c5"
-                        border.color: "#d4a72c"
+                        color: themeConfBg
+                        border.color: themeConf
                         radius: 7
 
                         Column {
@@ -4822,7 +4836,7 @@ MuseScore {
 
                             Text {
                                 text: "You don't have direct access to this branch."
-                                color: "#24292f"
+                                color: themeInk
                                 wrapMode: Text.WordWrap
                                 width: parent.width
                             }
@@ -4830,7 +4844,7 @@ MuseScore {
                             Text {
                                 text: "This branch requires additional\n"
                                       + "historical information."
-                                color: "#57606a"
+                                color: themeInk2
                                 font.pixelSize: 11
                             }
                         }
@@ -4877,7 +4891,7 @@ MuseScore {
                         contentItem: Text {
                             text: restrictedCommitsBackButton.text
                             font: restrictedCommitsBackButton.font
-                            color: restrictedCommitsBackButton.hovered ? themePrimary : themeSecondary
+                            color: (restrictedCommitsBackButton.hovered || restrictedCommitsBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -4895,7 +4909,7 @@ MuseScore {
 
                     Text {
                         text: "DONTUSETHISBRANCH"
-                        color: "#57606a"
+                        color: themeInk2
                     }
 
                     Rectangle {
@@ -4903,7 +4917,7 @@ MuseScore {
                         height: 65
 
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 6
 
                         Text {
@@ -4918,7 +4932,7 @@ MuseScore {
                         height: 65
 
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 6
 
                         Text {
@@ -4933,7 +4947,7 @@ MuseScore {
                         height: 65
 
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 6
 
                         Text {
@@ -4973,7 +4987,7 @@ MuseScore {
                         contentItem: Text {
                             text: metadataBackButton.text
                             font: metadataBackButton.font
-                            color: metadataBackButton.hovered ? themePrimary : themeSecondary
+                            color: (metadataBackButton.hovered || metadataBackButton.down) ? "#ffffff" : themeSecondary
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -4991,7 +5005,7 @@ MuseScore {
 
                     Text {
                         text: "Information stored with this score."
-                        color: "#57606a"
+                        color: themeInk2
                         font.pixelSize: 12
                     }
 
@@ -4999,7 +5013,7 @@ MuseScore {
                         width: parent.width
                         height: 55
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 5
 
                         Text {
@@ -5014,7 +5028,7 @@ MuseScore {
                         width: parent.width
                         height: 55
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 5
 
                         Text {
@@ -5029,7 +5043,7 @@ MuseScore {
                         width: parent.width
                         height: 55
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 5
 
                         Text {
@@ -5044,7 +5058,7 @@ MuseScore {
                         width: parent.width
                         height: 55
                         color: "white"
-                        border.color: "#d0d7de"
+                        border.color: themeLine
                         radius: 5
 
                         Text {
@@ -5122,7 +5136,7 @@ MuseScore {
                             wrapMode: Text.WordWrap
                             textFormat: Text.PlainText
                             font.pixelSize: 12
-                            color: "#57606a"
+                            color: themeInk2
                             text: stashPrompt === "leave"
                                   ? "Before switching to " + stashTargetBranch
                                     + ", save the open score as unfinished work on "
@@ -5141,7 +5155,7 @@ MuseScore {
                             visible: stashError !== ""
                             width: parent.width
                             wrapMode: Text.WordWrap
-                            color: "#cf222e"
+                            color: themeDel
                             font.pixelSize: 12
                             text: stashError
                         }
