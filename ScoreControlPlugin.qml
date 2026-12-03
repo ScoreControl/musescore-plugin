@@ -98,6 +98,13 @@ MuseScore {
     property var pendingCommitMetadata: null
     property string pendingCommitXml: ""
     property string pendingCommitMscx: ""
+    // AI COMMIT MESSAGE (POST /commit-message-suggestions). Advisory only:
+    // it fills the Summary/Description boxes and never blocks committing.
+    property bool suggestBusy: false
+    property string suggestError: ""
+    property string suggestInfo: ""          // e.g. "Suggested by Claude"
+    property string pendingAiSummary: ""     // sent as aiSummary with the commit
+    property string aiSummaryScoreXml: ""    // the score the summary describes
     property string pendingCommitKey: ""
     property var openPullRequests: []
     property bool pullRequestsLoading: false
@@ -242,6 +249,13 @@ MuseScore {
         interval: 2500
         repeat: false
         onTriggered: pollMergePullRequest(mergePollNumber)
+    }
+
+    Timer {
+        id: suggestExportTimer
+        interval: 100
+        repeat: false
+        onTriggered: exportForSuggestion()
     }
 
     Timer {
@@ -934,8 +948,16 @@ MuseScore {
             return ""
         var content = scoreFileIO.read()
         if (content && content.indexOf("<museScore") !== -1 && content.indexOf("</museScore>") !== -1)
-            return content
+            return stripPluginMetaTags(content)
         return ""
+    }
+
+    // The plugin's own meta tags (scorecontrol-branch, -commit, -mscxPath, ...) only
+    // matter on this computer. Every branch writes different values, so uploading
+    // them makes every merge report a metadata conflict. Leave them out of commits;
+    // the plugin writes them again whenever it opens a score.
+    function stripPluginMetaTags(mscx) {
+        return mscx.replace(/[ \t]*<metaTag\s+name="scorecontrol-[^"]*"\s*(?:\/>|>[^<]*<\/metaTag>)[ \t]*\r?\n?/g, "")
     }
 
     function exportCurrentScoreForCommit(callback) {
@@ -1010,8 +1032,9 @@ MuseScore {
         exportOutputTimer.start()
     }
 
-    function sendCommitRequest(metadata, xml, mscx, idempotencyKey, callback) {
-        var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
+    // The multipart body shared by commits and commit-message suggestions:
+    // a JSON "metadata" part, the MusicXML as f0, and the .mscx as f1 (if any).
+    function buildScoreMultipart(boundary, metadata, xml, mscx) {
         var body = "--" + boundary + "\r\n"
                  + "Content-Disposition: form-data; name=\"metadata\"\r\n\r\n"
                  + JSON.stringify(metadata) + "\r\n"
@@ -1025,7 +1048,27 @@ MuseScore {
                   + "Content-Type: application/xml\r\n\r\n"
                   + mscx + "\r\n"
         }
-        body += "--" + boundary + "--\r\n"
+        return body + "--" + boundary + "--\r\n"
+    }
+
+    // The file list for commit or suggestion metadata.
+    function scoreFileEntries(mscx) {
+        var files = [ { field: "f0", path: "sonata.musicxml", format: "MUSICXML", role: "primary" } ]
+        if (mscx && mscx !== "")
+            files.push({ field: "f1", path: "sonata.mscx", format: "MSCX", role: "native" })
+        return files
+    }
+
+    // The commit the open score came from, when the plugin knows it;
+    // otherwise the branch's latest. "" for a branch with no commits.
+    function localParentHash() {
+        return (trackedScoreIsOpen() && scoreProjectId === currentProjectId && scoreCommitHash !== "")
+               ? scoreCommitHash : (hasCommit ? commitHash : "")
+    }
+
+    function sendCommitRequest(metadata, xml, mscx, idempotencyKey, callback) {
+        var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
+        var body = buildScoreMultipart(boundary, metadata, xml, mscx)
 
         var xhr = new XMLHttpRequest()
         var handled = false
@@ -1075,6 +1118,134 @@ MuseScore {
         xhr.send(body)
     }
 
+    // ------------------------------------------------------------------
+    // AI COMMIT MESSAGE: POST /api/projects/:id/commit-message-suggestions
+    // Same multipart body as a commit, without the message. Returns
+    // { suggestion, summary, model, basis }. Errors never block committing.
+    // ------------------------------------------------------------------
+    function suggestCommitMessage() {
+        suggestError = ""
+        suggestInfo = ""
+        if (!backendLoggedIn || currentProjectId === "") {
+            suggestError = "Log in and open a project first."
+            return
+        }
+        if (currentProjectRole === "VIEWER") {
+            suggestError = "Only editors and owners can commit."
+            return
+        }
+        if (!scoreControlPlugin.curScore) {
+            suggestError = "Open a score first."
+            return
+        }
+        if (suggestBusy || commitBusy)
+            return
+        suggestBusy = true
+        // Like the commit export, start it on a timer rather than straight from the click.
+        suggestExportTimer.start()
+    }
+
+    function exportForSuggestion() {
+        exportCurrentScoreForCommit(function(ok, xml, exportError) {
+            if (!ok) {
+                suggestBusy = false
+                suggestError = exportError
+                return
+            }
+            var mscx = readOpenMscxText()
+            var parent = localParentHash()
+            var metadata = {
+                branch: currentBranch,
+                parentHash: parent !== "" ? parent : null,
+                files: scoreFileEntries(mscx)
+            }
+            sendSuggestionRequest(metadata, xml, mscx, function(status, body) {
+                suggestBusy = false
+                if (status === 200) {
+                    var data = body.data || {}
+                    var suggestion = String(data.suggestion || "").trim()
+                    if (suggestion === "") {
+                        suggestError = "No suggestion came back. Write the message yourself."
+                        return
+                    }
+                    // The model may return a multi-line suggestion; the first line is the summary.
+                    newCommitMessage.text = commitTitle(suggestion)
+                    var extra = commitBody(suggestion)
+                    var summary = String(data.summary || "").trim()
+                    newCommitDescription.text = summary !== "" ? summary : extra
+                    pendingAiSummary = summary
+                    aiSummaryScoreXml = summary !== "" ? normalizeScoreXml(xml) : ""
+                    var model = String(data.model || "")
+                    suggestInfo = (model.indexOf("anthropic/") === 0
+                                   ? "Suggested by Claude" : "Suggested from the changes")
+                                + ". Edit it if anything's off."
+                    return
+                }
+                var e = body.error || {}
+                if (status === 429 || e.code === "RATE_LIMITED")
+                    suggestError = "Too many suggestions right now. Try again in a minute, or write the message yourself."
+                else if (status === 0)
+                    suggestError = e.message || "Couldn't get a suggestion. Write the message yourself."
+                else
+                    suggestError = "Couldn't get a suggestion: " + apiErrorText(status, body)
+            })
+        })
+    }
+
+    function sendSuggestionRequest(metadata, xml, mscx, callback) {
+        var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
+        var body = buildScoreMultipart(boundary, metadata, xml, mscx)
+        var xhr = new XMLHttpRequest()
+        var handled = false
+        function finish(status, response) {
+            if (handled) return
+            handled = true
+            callback(status, response)
+        }
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            var response = {}
+            try {
+                response = JSON.parse(xhr.responseText)
+            } catch (e) {
+                // empty or non-JSON body
+            }
+            finish(xhr.status, response)
+        }
+        // The server gives up on the model after about 10 seconds; allow for the upload too.
+        xhr.timeout = 30000
+        xhr.ontimeout = function() {
+            finish(0, { error: { code: "SERVICE_UNAVAILABLE",
+                                 message: "The suggestion took too long. Write the message yourself, or try again." } })
+        }
+        xhr.onerror = function() {
+            finish(0, { error: { code: "SERVICE_UNAVAILABLE",
+                                 message: "Couldn't reach the server for a suggestion." } })
+        }
+        xhr.open("POST", apiBase + "/projects/"
+                 + encodeURIComponent(currentProjectId) + "/commit-message-suggestions")
+        xhr.setRequestHeader("Content-Type", "multipart/form-data; boundary=" + boundary)
+        xhr.setRequestHeader("X-Client", "scorecontrol-plugin/0.1.0")
+        if (accessToken !== "")
+            xhr.setRequestHeader("Authorization", "Bearer " + accessToken)
+        xhr.send(body)
+    }
+
+    // The AI summary, but only if the score hasn't changed since it was written.
+    function aiSummaryFor(xml) {
+        if (pendingAiSummary === "" || aiSummaryScoreXml === "")
+            return ""
+        return normalizeScoreXml(xml) === aiSummaryScoreXml ? pendingAiSummary : ""
+    }
+
+    function clearSuggestion() {
+        suggestError = ""
+        suggestInfo = ""
+        pendingAiSummary = ""
+        aiSummaryScoreXml = ""
+    }
+
     function commitWithMetadata(metadata, xml, mscx, idempotencyKey) {
         pendingCommitMetadata = metadata
         pendingCommitXml = xml
@@ -1090,6 +1261,7 @@ MuseScore {
                 commitError = ""
                 newCommitMessage.text = ""
                 newCommitDescription.text = ""
+                clearSuggestion()
                 syncedScoreXml = normalizeScoreXml(xml)
                 if (b.name)
                     currentBranch = b.name
@@ -1168,12 +1340,9 @@ MuseScore {
                 return
             }
             commitStatus = "Checking branch status..."
-            var scorePath = "sonata.musicxml"
             // Parent = the commit the open score came from, when the plugin knows it;
             // otherwise the branch's latest (the old behavior).
-            var localHash = (trackedScoreIsOpen() && scoreProjectId === currentProjectId
-                             && scoreCommitHash !== "")
-                            ? scoreCommitHash : (hasCommit ? commitHash : "")
+            var localHash = localParentHash()
             var syncPath = "/projects/" + encodeURIComponent(currentProjectId) + "/sync"
                          + "?branch=" + encodeURIComponent(currentBranch)
                          + (localHash !== "" ? "&commit=" + encodeURIComponent(localHash) : "")
@@ -1210,19 +1379,17 @@ MuseScore {
                 }
 
                 var mscxText = readOpenMscxText()
-                var commitFiles = [ { field: "f0", path: scorePath,
-                                      format: "MUSICXML", role: "primary" } ]
-                if (mscxText !== "") {
-                    commitFiles.push({ field: "f1", path: "sonata.mscx",
-                                       format: "MSCX", role: "native" })
-                }
                 var metadata = {
                     branch: currentBranch,
                     parentHash: parentHash,
                     message: message,
                     newBranch: newBranch,
-                    files: commitFiles
+                    files: scoreFileEntries(mscxText)
                 }
+                // Keep the AI's longer summary with the commit (if it still matches the score).
+                var aiSummary = aiSummaryFor(xml)
+                if (aiSummary !== "")
+                    metadata.aiSummary = aiSummary
                 commitStatus = mscxText !== "" ? "Uploading MusicXML + MSCX..." : "Uploading..."
                 commitWithMetadata(metadata, xml, mscxText, newIdempotencyKey())
             })
@@ -1245,6 +1412,8 @@ MuseScore {
             newBranch: { name: forkBranchName.trim() },
             files: pendingCommitMetadata.files
         }
+        if (pendingCommitMetadata.aiSummary)
+            metadata.aiSummary = pendingCommitMetadata.aiSummary
         commitBusy = true
         commitError = ""
         commitStatus = "Uploading fork..."
@@ -4162,6 +4331,7 @@ MuseScore {
                 onVisibleChanged: if (visible) {
                     contentY = 0
                     mscxPathError = ""
+                    suggestError = ""
                     mscxEditing = false
                     openMscxPath = resolveOpenMscxPath()
                 }
@@ -4295,9 +4465,40 @@ MuseScore {
                         }
                     }
 
+                    Row {
+                        width: parent.width
+
+                        Text {
+                            id: commitSummaryLabel
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Summary"
+                            font.bold: true
+                        }
+
+                        Item {
+                            width: parent.width - commitSummaryLabel.width - suggestButton.width
+                            height: 1
+                        }
+
+                        // AI COMMIT MESSAGE: fills Summary and Description from the changes.
+                        Button {
+                            id: suggestButton
+                            height: 30
+                            font.pixelSize: 12
+                            text: suggestBusy ? "Suggesting..." : "Suggest"
+                            enabled: !suggestBusy && !commitBusy && currentProjectRole !== "VIEWER"
+                            onClicked: suggestCommitMessage()
+                        }
+                    }
+
                     Text {
-                        text: "Summary"
-                        font.bold: true
+                        visible: suggestInfo !== "" || suggestError !== "" || suggestBusy
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        color: suggestError !== "" ? themeDel : themeInk2
+                        text: suggestBusy ? "Reading your changes and writing a suggestion (up to about 10 seconds)..."
+                              : (suggestError !== "" ? suggestError : suggestInfo)
                     }
 
                     TextField {
