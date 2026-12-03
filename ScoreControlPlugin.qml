@@ -92,6 +92,14 @@ MuseScore {
     property string pullStatus: ""
     property bool skipNextHomeCommitRefresh: false
     property int currentCommitLoadGeneration: 0
+    property string pendingPullPath: ""
+    property string pendingPullBranch: ""
+    property string pendingPullHash: ""
+    property var pendingPullCommit: null
+    property var pendingPullOriginalScore: null
+    property var pendingPullBaselineScore: null
+    property string pendingPullPhase: ""
+    property int pendingPullAttempts: 0
 
     FileIO {
         id: scoreFileIO
@@ -120,6 +128,13 @@ MuseScore {
         interval: 200
         repeat: false
         onTriggered: pollScoreExportOutput()
+    }
+
+    Timer {
+        id: pullReplacementTimer
+        interval: 100
+        repeat: false
+        onTriggered: pollPullReplacement()
     }
 
     // PROJECT MEMBERS
@@ -1151,10 +1166,27 @@ MuseScore {
         pullCommit(branch.headHash, branchName)
     }
 
+    function failPull(message) {
+        pullBusy = false
+        pullStatus = message
+        if (currentScreen === "history")
+            historyError = message
+        else if (currentScreen === "branches")
+            branchesError = message
+    }
+
+    function removePullFile(path) {
+        if (path === "")
+            return
+        scoreFileIO.source = path
+        if (scoreFileIO.exists() && !scoreFileIO.remove())
+            console.warn("Could not remove temporary pulled score: " + path)
+    }
+
     function pullCommit(commitHash, branchName) {
         commitHash = (commitHash || "").trim()
         if (commitHash === "" || currentProjectId === "") {
-            pullStatus = "No commit is available to pull."
+            failPull("No commit is available to pull.")
             return
         }
         branchName = branchName || currentBranch
@@ -1167,8 +1199,7 @@ MuseScore {
                    + "/commits/" + encodeURIComponent(commitHash), null,
             function(detailStatus, detailBody) {
                 if (detailStatus !== 200) {
-                    pullBusy = false
-                    pullStatus = apiErrorText(detailStatus, detailBody)
+                    failPull(apiErrorText(detailStatus, detailBody))
                     return
                 }
                 var detail = (detailBody.data && detailBody.data.commit)
@@ -1183,28 +1214,26 @@ MuseScore {
                     }
                 }
                 if (!primary) {
-                    pullBusy = false
-                    pullStatus = "This commit has no primary score file."
+                    failPull("This commit has no primary score file.")
                     return
                 }
                 apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
                            + "/blobs/" + encodeURIComponent(primary.sha256)
                            + "?encoding=base64", null,
                     function(blobStatus, blobBody) {
-                        pullBusy = false
                         if (blobStatus !== 200) {
-                            pullStatus = apiErrorText(blobStatus, blobBody)
+                            failPull(apiErrorText(blobStatus, blobBody))
                             return
                         }
                         var data = blobBody.data || {}
                         var base64 = data.base64 || ""
                         if (base64 === "") {
-                            pullStatus = "The server returned an empty score blob."
+                            failPull("The server returned an empty score blob.")
                             return
                         }
                         var xml = Qt.atob(base64)
                         if (!xml) {
-                            pullStatus = "The downloaded score could not be decoded."
+                            failPull("The downloaded score could not be decoded.")
                             return
                         }
                         var tempPath = Qt.resolvedUrl(".").toString()
@@ -1214,30 +1243,117 @@ MuseScore {
                         scoreFileIO.source = tempPath
                         var wrote = scoreFileIO.write(xml)
                         if (!wrote) {
-                            pullStatus = "MuseScore could not write the downloaded score."
+                            failPull("MuseScore could not write the downloaded score.")
                             return
                         }
-                        var scoreUrl = "file:///" + tempPath.replace(/\\/g, "/")
-                        if (!Qt["openUrlExternally"](scoreUrl)) {
-                            pullStatus = "The downloaded score was saved, but MuseScore could not open it."
-                            return
-                        }
-                        ++currentCommitLoadGeneration
-                        commitLoading = false
-                        currentBranch = branchName
-                        commitHash = detail.hash || commitHash
-                        commitShortHash = detail.shortHash
-                            || (commitHash ? commitHash.substring(0, 7) : "")
-                        commitMessage = detail.message || ""
-                        commitDate = formatDate(detail.createdAt)
-                        commitAuthor = (detail.author && detail.author.username)
-                            ? detail.author.username : ""
-                        hasCommit = true
-                        pullStatus = "Pulled " + commitShortHash + "."
-                        skipNextHomeCommitRefresh = true
-                        currentScreen = "home"
+                        beginPullReplacement(tempPath, branchName, commitHash, detail)
                     })
             })
+    }
+
+    function beginPullReplacement(path, branchName, commitHash, detail) {
+        pendingPullPath = path
+        pendingPullBranch = branchName
+        pendingPullHash = commitHash
+        pendingPullCommit = detail
+        pendingPullOriginalScore = scoreControlPlugin.curScore
+        pendingPullAttempts = 0
+        pullBusy = true
+
+        if (pendingPullOriginalScore) {
+            pendingPullPhase = "closing"
+            pullStatus = "Waiting for MuseScore to close the current score..."
+            scoreControlPlugin.closeScore(pendingPullOriginalScore)
+            pullReplacementTimer.start()
+        } else {
+            openPendingPullScore()
+        }
+    }
+
+    function openPendingPullScore() {
+        pendingPullPhase = "opening"
+        pendingPullAttempts = 0
+        pendingPullBaselineScore = scoreControlPlugin.curScore
+        pullStatus = "Opening selected commit..."
+        scoreControlPlugin.readScore(pendingPullPath, false)
+        pullReplacementTimer.start()
+    }
+
+    function pollPullReplacement() {
+        if (pendingPullPath === "" || pendingPullPhase === "")
+            return
+
+        var currentScore = scoreControlPlugin.curScore
+        if (pendingPullPhase === "closing") {
+            if (currentScore === pendingPullOriginalScore) {
+                pendingPullAttempts++
+                if (pendingPullAttempts >= 600) {
+                    finishPullReplacement(false,
+                        "The current score remained open; the selected commit was not loaded.")
+                    return
+                }
+                pullReplacementTimer.start()
+                return
+            }
+            openPendingPullScore()
+            return
+        }
+
+        if (pendingPullPhase === "opening") {
+            if (!currentScore || currentScore === pendingPullBaselineScore) {
+                pendingPullAttempts++
+                if (pendingPullAttempts >= 600) {
+                    finishPullReplacement(false,
+                        "MuseScore did not open the selected commit.")
+                    return
+                }
+                pullReplacementTimer.start()
+                return
+            }
+            finishPullReplacement(true, "")
+        }
+    }
+
+    function finishPullReplacement(ok, error) {
+        pullReplacementTimer.stop()
+        if (!ok) {
+            if (pendingPullPhase === "closing")
+                removePullFile(pendingPullPath)
+            failPull(error)
+            pendingPullPath = ""
+            pendingPullBranch = ""
+            pendingPullHash = ""
+            pendingPullCommit = null
+            pendingPullOriginalScore = null
+            pendingPullBaselineScore = null
+            pendingPullPhase = ""
+            return
+        }
+
+        removePullFile(pendingPullPath)
+        var detail = pendingPullCommit || {}
+        currentBranch = pendingPullBranch
+        commitHash = detail.hash || pendingPullHash
+        commitShortHash = detail.shortHash
+            || (commitHash ? commitHash.substring(0, 7) : "")
+        commitMessage = detail.message || ""
+        commitDate = formatDate(detail.createdAt)
+        commitAuthor = (detail.author && detail.author.username)
+            ? detail.author.username : ""
+        hasCommit = true
+        ++currentCommitLoadGeneration
+        commitLoading = false
+        pullBusy = false
+        pullStatus = "Pulled " + commitShortHash + "."
+        skipNextHomeCommitRefresh = true
+        pendingPullPath = ""
+        pendingPullBranch = ""
+        pendingPullHash = ""
+        pendingPullCommit = null
+        pendingPullOriginalScore = null
+        pendingPullBaselineScore = null
+        pendingPullPhase = ""
+        currentScreen = "home"
     }
 
     function startSession(body) {
@@ -2276,7 +2392,7 @@ MuseScore {
                 }
 
                 Button {
-                    text: "Switch to Older Commit  →"
+                    text: "Switch to a Commit  →"
 
                     width: parent.width
                     height: 43
@@ -2762,6 +2878,14 @@ MuseScore {
                     onClicked: {
                         pullCommit(selectedHistoryCommit.hash, currentBranch)
                     }
+                }
+
+                Text {
+                    visible: pullBusy && pullStatus !== ""
+                    text: pullStatus
+                    color: "#57606a"
+                    wrapMode: Text.WordWrap
+                    width: parent.width
                 }
             }
 
