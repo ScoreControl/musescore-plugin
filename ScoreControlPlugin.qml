@@ -104,6 +104,11 @@ MuseScore {
     property bool mergeBusy: false
     property string mergeStatus: ""
     property var mergeConflicts: []
+    // The user's pick for each conflict: { "<conflict key>": "ours" | "theirs" }.
+    // "ours" keeps the target branch's version, "theirs" the source branch's.
+    property var conflictChoices: ({})
+    // true when the last merge attempt sent choices (to explain conflicts that remain)
+    property bool mergeSentChoices: false
     // One-time message shown on Home (e.g. after a commit); cleared when Home is left.
     property string homeNotice: ""
     property int mergePollNumber: 0
@@ -798,26 +803,47 @@ MuseScore {
         return true
     }
 
-    // Locate an existing uncompressed .mscx file for the currently open score.
-    // Works for both standalone .mscx files (including pulled .mscx commits) and
-    // MuseScore 4 "Uncompressed MuseScore folder" saves.
-    function resolveOpenMscxPath() {
-        if (!scoreControlPlugin.curScore)
+    // ------------------------------------------------------------------
+    // FINDING THE OPEN SCORE'S .mscx FILE
+    // MuseScore 4 doesn't tell plugins where a score is saved (curScore.path
+    // was removed), so the plugin looks in this order:
+    //   1. a path it already knows for this score: a pulled .mscx it wrote,
+    //      or a path the user pasted on the Commit screen
+    //   2. curScore.path, in case a MuseScore version still offers it
+    //   3. MuseScore's default Scores folder (next to the Plugins folder):
+    //      Scores/<name>/<name>.mscx  ("Uncompressed MuseScore folder")
+    //      Scores/<name>.mscx
+    // A path counts only if the file exists. Paths can be a .mscx file or the
+    // folder that "Uncompressed MuseScore folder" creates.
+    // ------------------------------------------------------------------
+    // Known .mscx paths by score name: { "<score name>": "<path>" }
+    property var knownMscxPaths: ({})
+    property string mscxPathError: ""
+
+    // Accepts C:\Users\me\score1, a quoted path from "Copy as path", or a file:/// URL.
+    // Returns forward slashes with no trailing slash: C:/Users/me/score1
+    function cleanScorePath(raw) {
+        return String(raw || "").trim()
+                .replace(/^["']+|["']+$/g, "")
+                .replace(/^file:\/\/\/([A-Za-z]:)/, "$1")
+                .replace(/^file:\/\//, "")
+                .replace(/\\/g, "/")
+                .replace(/\/+$/, "")
+    }
+
+    // A path to an existing .mscx (given a .mscx file or its folder), or "".
+    function existingMscx(raw) {
+        var clean = cleanScorePath(raw)
+        if (clean === "")
             return ""
-        var raw = scoreControlPlugin.curScore.path ? String(scoreControlPlugin.curScore.path).trim() : ""
-        if (raw === "")
-            return ""
-        var clean = raw.replace(/^file:\/\/\/([A-Za-z]:)/, "$1")
-                       .replace(/^file:\/\//, "")
-                       .replace(/\/+$/, "")
         if (/\.mscx$/i.test(clean)) {
             scoreFileIO.source = clean
             return scoreFileIO.exists() ? clean : ""
         }
         if (/\.(mscz|musicxml|xml|mxl)$/i.test(clean))
             return ""
-        var parts = clean.split(/[\\\/]/)
-        var base = parts.length > 0 ? parts[parts.length - 1] : ""
+        var parts = clean.split("/")
+        var base = parts[parts.length - 1]
         if (base !== "") {
             var nested = clean + "/" + base + ".mscx"
             scoreFileIO.source = nested
@@ -826,6 +852,78 @@ MuseScore {
         }
         return ""
     }
+
+    // MuseScore's Scores folder, assuming it sits next to the Plugins folder
+    // (the default: Documents/MuseScore4/Plugins and Documents/MuseScore4/Scores).
+    function defaultScoresFolder() {
+        var folder = pluginFolder()
+        var i = folder.toLowerCase().lastIndexOf("/plugins")
+        return i < 0 ? "" : folder.substring(0, i) + "/Scores"
+    }
+
+    function rememberMscxPath(path) {
+        var name = openScoreName()
+        if (name === "" || path === "")
+            return
+        var copy = {}
+        for (var k in knownMscxPaths)
+            copy[k] = knownMscxPaths[k]
+        copy[name] = path
+        knownMscxPaths = copy
+        try {
+            // Also stored in the score, so it's remembered after a restart (once saved).
+            scoreControlPlugin.curScore.setMetaTag("scorecontrol-mscxPath", path)
+        } catch (e) {
+            console.warn("Could not store the .mscx path in the score: " + e)
+        }
+    }
+
+    function resolveOpenMscxPath() {
+        var score = scoreControlPlugin.curScore
+        if (!score)
+            return ""
+        var name = openScoreName()
+        var candidates = []
+        if (knownMscxPaths[name])
+            candidates.push(knownMscxPaths[name])
+        candidates.push(readScoreTag("mscxPath"))
+        try {
+            if (score.path)
+                candidates.push(String(score.path))
+        } catch (e) {
+            // not available in MuseScore 4
+        }
+        var scores = defaultScoresFolder()
+        if (scores !== "" && name !== "") {
+            candidates.push(scores + "/" + name)
+            candidates.push(scores + "/" + name + ".mscx")
+        }
+        for (var i = 0; i < candidates.length; ++i) {
+            var found = existingMscx(candidates[i])
+            if (found !== "")
+                return found
+        }
+        return ""
+    }
+
+    // The Commit screen's "Use this file" button.
+    function useTypedMscxPath(raw) {
+        mscxPathError = ""
+        var found = existingMscx(raw)
+        if (found === "") {
+            mscxPathError = "No .mscx file there. Paste the path of the .mscx file, or of the"
+                    + " folder MuseScore made when you saved as an Uncompressed MuseScore folder."
+            return
+        }
+        rememberMscxPath(found)
+        openMscxPath = found
+        mscxEditing = false
+    }
+
+    // Shown on the Commit screen; refreshed when it opens.
+    property string openMscxPath: ""
+    // true while the Commit screen shows the box for pasting a different path
+    property bool mscxEditing: false
 
     function readOpenMscxText() {
         var mscxPath = resolveOpenMscxPath()
@@ -1217,6 +1315,8 @@ MuseScore {
         pullChangesError = ""
         mergeStatus = ""
         mergeConflicts = []
+        conflictChoices = ({})
+        mergeSentChoices = false
         currentScreen = "pullDetail"
         loadPullDetail(number)
         loadPullChanges(number)
@@ -1349,16 +1449,68 @@ MuseScore {
         })
     }
 
-    // POST /api/projects/:id/pulls/:number/merge (no body)
-    function mergePullRequest(number) {
+    // ------------------------------------------------------------------
+    // CONFLICT CHOICES: pick a branch's version for each conflict, then
+    // merge with { resolutions: { "<conflict key>": "ours" | "theirs" } }.
+    // ------------------------------------------------------------------
+    function setConflictChoice(key, side) {
+        var copy = {}
+        for (var k in conflictChoices)
+            copy[k] = conflictChoices[k]
+        copy[key] = side
+        conflictChoices = copy   // reassign so the buttons update
+    }
+
+    function setAllConflictChoices(side) {
+        var copy = {}
+        for (var i = 0; i < mergeConflicts.length; ++i)
+            if (mergeConflicts[i].key)
+                copy[mergeConflicts[i].key] = side
+        conflictChoices = copy
+    }
+
+    function chosenConflictCount() {
+        var n = 0
+        for (var i = 0; i < mergeConflicts.length; ++i) {
+            var c = conflictChoices[mergeConflicts[i].key]
+            if (c === "ours" || c === "theirs")
+                n++
+        }
+        return n
+    }
+
+    // Only the choices for conflicts that are on screen now.
+    function currentResolutions() {
+        var out = {}
+        for (var i = 0; i < mergeConflicts.length; ++i) {
+            var key = mergeConflicts[i].key
+            if (key && conflictChoices[key])
+                out[key] = conflictChoices[key]
+        }
+        return out
+    }
+
+    function mergeWithChoices() {
+        mergePullRequest(currentPullNumber, currentResolutions())
+    }
+
+    // POST /api/projects/:id/pulls/:number/merge
+    // Body: {} for a plain merge, or { resolutions } after choosing versions.
+    // The route reads a JSON body, so always send an object (never an empty body).
+    function mergePullRequest(number, resolutions) {
         if (!number) {
             mergeStatus = "No pull request selected."
             return
         }
+        var sentChoices = !!resolutions && Object.keys(resolutions).length > 0
         mergeBusy = true
-        mergeStatus = "Merging pull request #" + number + "..."
+        mergeSentChoices = sentChoices
+        mergeStatus = sentChoices ? "Merging with your choices..."
+                                  : "Merging pull request #" + number + "..."
         mergeConflicts = []
-        apiRequest("POST", pullsPath(number) + "/merge", null, function(status, body) {
+        apiRequest("POST", pullsPath(number) + "/merge",
+                   sentChoices ? { resolutions: resolutions } : {},
+                   function(status, body) {
             mergeBusy = false
             var e = body.error || {}
             var code = e.code || ""
@@ -1370,6 +1522,8 @@ MuseScore {
                 mergeStatus = (data.fastForward ? "Fast-forward completed" : "Merge commit created")
                         + (c.shortHash ? " (" + c.shortHash + ")" : "") + "."
                 mergeConflicts = []
+                conflictChoices = ({})
+                mergeSentChoices = false
                 loadOpenPullRequests()
                 loadCurrentCommit()
                 return
@@ -1378,10 +1532,18 @@ MuseScore {
                 mergeStatus = "The source branch has nothing new to merge."
             } else if (status === 409 && code === "MERGE_CONFLICTS") {
                 mergeConflicts = (e.details && e.details.conflicts) ? e.details.conflicts : []
-                mergeStatus = mergeConflicts.length + " conflict"
+                var count = mergeConflicts.length + " conflict"
                         + (mergeConflicts.length === 1 ? "" : "s")
-                        + ". To fix: open the source branch, merge the target into it by hand"
-                        + " in MuseScore, commit, then merge again."
+                if (sentChoices)
+                    // Choices only apply when every version has a MuseScore file (.mscx).
+                    mergeStatus = "Your choices couldn't be applied to " + count + "."
+                        + " This usually means one of the versions was committed without an"
+                        + " .mscx file (the score wasn't saved as an Uncompressed MuseScore folder)."
+                        + " Merge by hand instead: open the source branch, make it match what"
+                        + " you want, commit, then merge again."
+                else
+                    mergeStatus = count + ". Choose which branch's version to keep for each,"
+                        + " then press \"Merge with these choices\"."
                 startConflictNotePolling(number)
             } else if (status === 409 && code === "NEEDS_MANUAL_MERGE") {
                 mergeStatus = "This can't be merged automatically. "
@@ -2345,6 +2507,9 @@ MuseScore {
 
         if (!pendingPullKeepFile)
             removePullFile(pendingPullPath)
+        // A pulled .mscx stays on disk; remember it so the next commit includes it.
+        var keptMscxPath = pendingPullKeepFile && /\.mscx$/i.test(pendingPullPath)
+                           ? pendingPullPath : ""
         // A restored stash is now the open score; any other pull replaces it.
         restoredStashBranch = pendingPullFromStash ? pendingPullBranch : ""
         var doneText = pendingPullDoneText
@@ -2374,6 +2539,8 @@ MuseScore {
         pendingPullBaselineScore = null
         pendingPullPhase = ""
         rememberOpenScore(commitHash)
+        if (keptMscxPath !== "")
+            rememberMscxPath(keptMscxPath)
         currentScreen = "home"
         showScorePage()
         startBaselineExport()
@@ -3992,7 +4159,12 @@ MuseScore {
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
-                onVisibleChanged: if (visible) contentY = 0
+                onVisibleChanged: if (visible) {
+                    contentY = 0
+                    mscxPathError = ""
+                    mscxEditing = false
+                    openMscxPath = resolveOpenMscxPath()
+                }
 
                 Column {
                     id: commitScrollColumn
@@ -4029,6 +4201,98 @@ MuseScore {
                     Text {
                         text: "Branch: " + currentBranch
                         color: themeInk2
+                    }
+
+                    // SCORE FILE: is the .mscx going up with this commit?
+                    Rectangle {
+                        width: parent.width
+                        height: mscxBox.implicitHeight + 20
+                        radius: 6
+                        color: openMscxPath !== "" ? themeAddBg : themeConfBg
+                        border.color: openMscxPath !== "" ? themeAdd : themeConf
+
+                        Column {
+                            id: mscxBox
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 6
+
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.WrapAnywhere
+                                textFormat: Text.PlainText
+                                font.pixelSize: 12
+                                color: openMscxPath !== "" ? themeAdd : themeConf
+                                font.bold: true
+                                text: openMscxPath !== ""
+                                      ? "✓  Includes the MuseScore file: " + openMscxPath
+                                      : "No .mscx file found for this score"
+                            }
+
+                            Text {
+                                visible: openMscxPath === ""
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 11
+                                color: themeInk2
+                                text: "Without it, this commit uploads MusicXML only, and pull requests"
+                                      + " that include it can't merge automatically. Save the score with"
+                                      + " File → Save As → Uncompressed MuseScore folder, then paste where"
+                                      + " you saved it (the .mscx file or its folder):"
+                            }
+
+                            Row {
+                                visible: openMscxPath === "" || mscxEditing
+                                width: parent.width
+                                spacing: 6
+
+                                TextField {
+                                    id: mscxPathField
+                                    width: parent.width - useMscxButton.width - parent.spacing
+                                    height: 34
+                                    font.pixelSize: 11
+                                    placeholderText: "C:\\Users\\you\\Documents\\MuseScore4\\Scores\\score1"
+                                    onAccepted: useTypedMscxPath(text)
+                                }
+
+                                Button {
+                                    id: useMscxButton
+                                    width: 70
+                                    height: 34
+                                    font.pixelSize: 12
+                                    text: "Use"
+                                    enabled: mscxPathField.text.trim() !== ""
+                                    onClicked: useTypedMscxPath(mscxPathField.text)
+                                }
+                            }
+
+                            Text {
+                                visible: mscxPathError !== ""
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 11
+                                color: themeDel
+                                text: mscxPathError
+                            }
+
+                            Text {
+                                visible: openMscxPath !== "" && !mscxEditing
+                                text: "Wrong file? Use a different one"
+                                font.pixelSize: 11
+                                color: themeSecondary
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        mscxPathField.text = ""
+                                        mscxPathError = ""
+                                        mscxEditing = true
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Text {
@@ -5009,31 +5273,150 @@ MuseScore {
                         Repeater {
                             model: mergeConflicts
 
+                            // One conflict: what each branch did, then a button per branch.
+                            // "ours" = the target branch (e.g. main), "theirs" = the source.
                             delegate: Rectangle {
+                                id: conflictCard
+                                // Kept as a property: the inner Repeater has its own modelData.
+                                property string conflictKey: modelData.key || ""
+                                property string choice: conflictChoices[modelData.key] || ""
+                                property bool canChoose: !!modelData.key && !!currentPull
+                                                         && currentPull.status === "open" && canEditPulls()
                                 width: pullDetailColumn.width
-                                height: conflictText.implicitHeight + 20
+                                height: conflictCardColumn.implicitHeight + 20
                                 radius: 6
                                 color: "white"
-                                border.color: themeConf
+                                border.color: choice !== "" ? themeAdd : themeConf
+                                border.width: choice !== "" ? 2 : 1
 
-                                Text {
-                                    id: conflictText
+                                Column {
+                                    id: conflictCardColumn
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.margins: 10
-                                    wrapMode: Text.WordWrap
-                                    textFormat: Text.PlainText
-                                    font.pixelSize: 12
-                                    text: modelData.location + "   [" + modelData.layer + "]\n"
-                                          + modelData.description
-                                          + (modelData.ours ? "\nTarget: " + modelData.ours : "")
-                                          + (modelData.theirs ? "\nSource: " + modelData.theirs : "")
-                                          + (modelData.base ? "\nBefore both: " + modelData.base : "")
-                                          + "\n\n" + (modelData.note
-                                                      ? "Note: " + modelData.note
-                                                      : "Explanation loading…")
+                                    spacing: 8
+
+                                    Text {
+                                        width: parent.width
+                                        wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: 12
+                                        text: modelData.location + "   [" + modelData.layer + "]\n"
+                                              + modelData.description
+                                              + (modelData.ours ? "\n" + (currentPull ? currentPull.target : "Target")
+                                                                   + ": " + modelData.ours : "")
+                                              + (modelData.theirs ? "\n" + (currentPull ? currentPull.source : "Source")
+                                                                     + ": " + modelData.theirs : "")
+                                              + (modelData.base ? "\nBefore both: " + modelData.base : "")
+                                              + "\n\n" + (modelData.note
+                                                          ? "Note: " + modelData.note
+                                                          : "Explanation loading…")
+                                    }
+
+                                    Row {
+                                        visible: conflictCard.canChoose
+                                        width: parent.width
+                                        spacing: 8
+
+                                        Repeater {
+                                            model: [
+                                                { side: "ours",   branch: currentPull ? currentPull.target : "" },
+                                                { side: "theirs", branch: currentPull ? currentPull.source : "" }
+                                            ]
+
+                                            delegate: Rectangle {
+                                                property bool picked: conflictCard.choice === modelData.side
+                                                width: (conflictCardColumn.width - 8) / 2
+                                                height: 32
+                                                radius: 6
+                                                color: picked ? themeSecondary
+                                                     : (sideArea.containsMouse ? themeSurface2 : "white")
+                                                border.color: picked ? themeSecondary : themeLine
+
+                                                Text {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 6
+                                                    anchors.rightMargin: 6
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    elide: Text.ElideRight
+                                                    font.pixelSize: 12
+                                                    font.bold: picked
+                                                    color: picked ? "white" : themeSecondary
+                                                    text: (picked ? "✓ " : "") + "Keep " + modelData.branch + "'s"
+                                                }
+
+                                                MouseArea {
+                                                    id: sideArea
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    enabled: !mergeBusy
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: setConflictChoice(conflictCard.conflictKey,
+                                                                                 modelData.side)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
+                            }
+                        }
+
+                        // CHOOSE + MERGE
+                        Column {
+                            visible: mergeConflicts.length > 0 && !!currentPull
+                                     && currentPull.status === "open" && canEditPulls()
+                            width: parent.width
+                            spacing: 8
+
+                            Text {
+                                text: "Quick picks"
+                                font.pixelSize: 11
+                                font.bold: true
+                                color: themeInk2
+                            }
+
+                            Row {
+                                width: parent.width
+                                spacing: 8
+
+                                Button {
+                                    width: (parent.width - 8) / 2
+                                    height: 34
+                                    font.pixelSize: 12
+                                    text: "All " + (currentPull ? currentPull.target : "") + "'s"
+                                    enabled: !mergeBusy
+                                    onClicked: setAllConflictChoices("ours")
+                                }
+
+                                Button {
+                                    width: (parent.width - 8) / 2
+                                    height: 34
+                                    font.pixelSize: 12
+                                    text: "All " + (currentPull ? currentPull.source : "") + "'s"
+                                    enabled: !mergeBusy
+                                    onClicked: setAllConflictChoices("theirs")
+                                }
+                            }
+
+                            Button {
+                                width: parent.width
+                                height: 40
+                                text: mergeBusy ? "Merging..." : "Merge with these choices"
+                                enabled: !mergeBusy && !pullUpdateBusy
+                                         && chosenConflictCount() === mergeConflicts.length
+                                onClicked: mergeWithChoices()
+                            }
+
+                            Text {
+                                visible: chosenConflictCount() < mergeConflicts.length
+                                width: parent.width
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 11
+                                color: themeInk2
+                                text: chosenConflictCount() + " of " + mergeConflicts.length
+                                      + " chosen. Pick a version for every conflict to merge."
                             }
                         }
 
