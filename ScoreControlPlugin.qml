@@ -6,8 +6,8 @@ import FileIO 3.0
 
 MuseScore {
     id: scoreControlPlugin
-    menuPath: "Plugins.GitHub"
-    description: "GitHub-style version control for MuseScore"
+    menuPath: "Plugins.ScoreControl"
+    description: "Save score versions, compare bars, and combine arrangements right inside MuseScore"
     version: "0.1"
     pluginType: "dock"
 
@@ -19,11 +19,13 @@ MuseScore {
     // ------------------------------------------------------------------
     // THEME: the website's colors (scorecontrol-website src/app/globals.css)
     // ------------------------------------------------------------------
-    readonly property color themePrimary: "#5A97BF"      // accents, borders, hover
+    readonly property color themePrimary: "#6B89C0"      // accents, borders, hover
     readonly property color themeSecondary: "#3E537E"    // buttons, links
     readonly property color themeNavbar: "#5C75A9"       // header bar
-    readonly property color themeNavbarText: "#C1DFF3"   // header text
+    readonly property color themeNavbarText: "#D4E2F7"   // header text
     readonly property color themePrimaryTint: "#e3ecf5"  // light info boxes (--accent-soft)
+    readonly property color themeBrass: "#9a7326"        // eyebrows, AI accents (--brass)
+    readonly property color themeBrassSoft: "#f4ead2"    // AI callout background (--brass-soft)
     // Full palette from the website redesign (globals.css :root)
     readonly property color themeBg: "#eef1f6"           // page background (--bg)
     readonly property color themeSurface: "#ffffff"      // cards (--surface)
@@ -396,22 +398,55 @@ MuseScore {
         xhr.send(payload ? JSON.stringify(payload) : null)
     }
 
+    // Display-only helpers: keep API values ("main", "EDITOR", "merged") untouched while
+    // showing composer-friendly labels in the UI.
+    function displayBranch(name) {
+        if (!name || name === "")
+            return "(removed draft)"
+        return name === "main" ? "Main Score" : name
+    }
+
+    function displayPullStatus(status) {
+        if (status === "merged") return "Combined"
+        if (status === "open") return "Open"
+        if (status === "closed") return "Closed"
+        if (status === "all") return "All"
+        return status || ""
+    }
+
+    function displayLayer(layer) {
+        var l = String(layer || "").toLowerCase()
+        if (l === "notation") return "Music notation"
+        if (l === "audio") return "Playback & mixer"
+        if (l === "metadata") return "Score info"
+        if (l === "part") return "Parts & instruments"
+        if (l === "style") return "Page layout & engraving"
+        if (l === "automation") return "Playback automation"
+        if (l === "spanner") return "Markings & expression"
+        if (l === "file") return "Attached file"
+        return layer || ""
+    }
+
     // Backend errors look like { error: { code, message, fields? } }.
     function apiErrorText(status, body) {
         if (status === 0)
-            return "Could not reach the ScoreControl server. Check your internet connection."
+            return "Could not reach ScoreControl. Check your internet connection."
         var e = body.error
         if (e) {
             if (e.code === "UNAUTHENTICATED" || e.code === "TOKEN_EXPIRED")
-                return "Your session with the ScoreControl server ended. Log out and log in again."
+                return "Your sign-in session ended. Sign out and sign back in."
+            if (e.code === "FORBIDDEN")
+                return "Your permission level on this project doesn't allow that action."
+            if (e.code === "RATE_LIMITED")
+                return "Too many requests in a short time. Wait a moment and try again."
             if (e.code === "INTERNAL_ERROR")
-                return "The server had a problem (request " + (e.requestId || "?") + "). Try again in a moment."
+                return "Something went wrong on our side. Please try again in a moment."
             var text = e.message || e.code
             if (e.fields)
                 text += " " + JSON.stringify(e.fields)
             return text
         }
-        return "Something went wrong (HTTP " + status + ")."
+        return "Something went wrong. Please try again."
     }
 
     // Called after a successful ScoreControl API signup. Confirm the cookie
@@ -640,12 +675,28 @@ MuseScore {
         return currentProjectRole === "OWNER" || role !== "ADMIN"
     }
 
+    function displayRole(role) {
+        var r = String(role || "").toUpperCase()
+        if (r === "OWNER") return "Owner"
+        if (r === "ADMIN") return "Manager"
+        if (r === "EDITOR") return "Collaborator"
+        if (r === "VIEWER") return "Viewer"
+        return r ? (r.charAt(0) + r.substring(1).toLowerCase()) : ""
+    }
+
+    function roleFromDisplay(label) {
+        var l = String(label || "").toLowerCase()
+        if (l === "manager" || l === "admin") return "ADMIN"
+        if (l === "collaborator" || l === "editor") return "EDITOR"
+        return "VIEWER"
+    }
+
     // One line under a member's name on the Members screen (API contract roles).
     function roleDescription(role) {
         role = String(role || "").toUpperCase()
-        if (role === "ADMIN") return "Manages members and branches"
-        if (role === "EDITOR") return "Can commit, branch, and merge"
-        if (role === "VIEWER") return "Can view and pull"
+        if (role === "ADMIN") return "Manages members and drafts"
+        if (role === "EDITOR") return "Can save versions, create drafts, and combine changes"
+        if (role === "VIEWER") return "Read-only — can view and open latest versions"
         return ""
     }
 
@@ -706,7 +757,7 @@ MuseScore {
             return
         }
         if (!canManageProjectMembers()) {
-            membersError = "Only project owners and admins can add members."
+            membersError = "Only project owners and managers can add members."
             return
         }
         membersBusy = true
@@ -1257,7 +1308,7 @@ MuseScore {
                 var data = body.data || {}
                 var c = data.commit || {}
                 var b = data.branch || {}
-                commitStatus = "Committed " + (c.shortHash || (c.hash ? c.hash.substring(0, 7) : ""))
+                commitStatus = "Saved new version"
                 commitError = ""
                 newCommitMessage.text = ""
                 newCommitDescription.text = ""
@@ -1277,8 +1328,7 @@ MuseScore {
                 clearCommit()
                 loadCurrentCommit()
                 // Leave the Commit screen so it's clear the commit went through.
-                homeNotice = "✓  Committed " + (c.shortHash || (c.hash ? c.hash.substring(0, 7) : ""))
-                           + " to " + currentBranch + "."
+                homeNotice = "✓  Saved new version on " + displayBranch(currentBranch) + "."
                 commitStatus = ""
                 currentScreen = "home"
                 return
@@ -1287,18 +1337,18 @@ MuseScore {
             if (e.code === "STALE_PARENT") {
                 var d = e.details || {}
                 commitStatus = ""
-                commitError = "The branch moved while you were committing."
-                        + " Choose a branch name to keep this version as a fork."
-                forkBranchName = forkBranchName !== "" ? forkBranchName : "commit-" + Date.now()
+                commitError = "Someone saved a newer version to this draft while you were working."
+                        + " Enter a new draft name below to save your edits separately."
+                forkBranchName = forkBranchName !== "" ? forkBranchName : "draft-" + Date.now()
             } else if (e.code === "NO_CHANGES") {
                 commitStatus = ""
-                commitError = "Nothing changed: this snapshot is identical to the parent."
+                commitError = "No changes detected compared to the previous saved version."
             } else if (e.code === "BRANCH_EXISTS") {
                 commitStatus = ""
-                commitError = "That branch name is already taken. Choose another name."
+                commitError = "A draft with that name already exists. Choose another name."
             } else if (e.code === "BRANCH_ARCHIVED") {
                 commitStatus = ""
-                commitError = "This branch is archived. Choose an active branch."
+                commitError = "This draft is archived. Switch to an active draft first."
             } else if (status === 401) {
                 backendLoggedIn = false
                 commitError = apiErrorText(status, body)
@@ -1315,18 +1365,18 @@ MuseScore {
             return
         }
         if (currentProjectRole === "VIEWER") {
-            commitError = "Your role is viewer; only editors and owners can commit."
+            commitError = "Your role is Viewer (read-only); only collaborators and owners can save versions."
             return
         }
         message = (message || "").trim()
         if (message === "") {
-            commitError = "Enter a commit message."
+            commitError = "Enter a short version note."
             return
         }
         commitBusy = true
         commitError = ""
         pendingCommitMessage = message
-        commitStatus = "Exporting score..."
+        commitStatus = "Preparing score..."
         commitExportTimer.start()
     }
 
@@ -1368,8 +1418,8 @@ MuseScore {
                     if (!validBranchName(forkBranchName)) {
                         commitBusy = false
                         commitStatus = ""
-                        commitError = "This score is behind the branch. Enter a valid branch name"
-                                + " to create a fork (letters, numbers, ., _, -, /)."
+                        commitError = "A newer version exists on this draft. Enter a new draft name"
+                                + " below (letters, numbers, hyphens, or underscores) to save your edits separately."
                         return
                     }
                     parentHash = localHash !== "" ? localHash : branch.headHash
@@ -1390,7 +1440,7 @@ MuseScore {
                 var aiSummary = aiSummaryFor(xml)
                 if (aiSummary !== "")
                     metadata.aiSummary = aiSummary
-                commitStatus = mscxText !== "" ? "Uploading MusicXML + MSCX..." : "Uploading..."
+                commitStatus = mscxText !== "" ? "Saving score & MuseScore project..." : "Saving score..."
                 commitWithMetadata(metadata, xml, mscxText, newIdempotencyKey())
             })
         })
@@ -1668,14 +1718,14 @@ MuseScore {
     // The route reads a JSON body, so always send an object (never an empty body).
     function mergePullRequest(number, resolutions) {
         if (!number) {
-            mergeStatus = "No pull request selected."
+            mergeStatus = "No merge proposal selected."
             return
         }
         var sentChoices = !!resolutions && Object.keys(resolutions).length > 0
         mergeBusy = true
         mergeSentChoices = sentChoices
-        mergeStatus = sentChoices ? "Merging with your choices..."
-                                  : "Merging pull request #" + number + "..."
+        mergeStatus = sentChoices ? "Combining with your choices..."
+                                  : "Combining proposal #" + number + "..."
         mergeConflicts = []
         apiRequest("POST", pullsPath(number) + "/merge",
                    sentChoices ? { resolutions: resolutions } : {},
@@ -1687,9 +1737,9 @@ MuseScore {
                 var data = body.data || {}
                 if (data.pullRequest)
                     currentPull = data.pullRequest
-                var c = data.commit || {}
-                mergeStatus = (data.fastForward ? "Fast-forward completed" : "Merge commit created")
-                        + (c.shortHash ? " (" + c.shortHash + ")" : "") + "."
+                mergeStatus = data.fastForward
+                        ? "Updated cleanly with the latest changes."
+                        : "Drafts combined into a new saved version."
                 mergeConflicts = []
                 conflictChoices = ({})
                 mergeSentChoices = false
@@ -1698,31 +1748,28 @@ MuseScore {
                 return
             }
             if (status === 422 && code === "NO_CHANGES") {
-                mergeStatus = "The source branch has nothing new to merge."
+                mergeStatus = "This draft has no new changes to combine."
             } else if (status === 409 && code === "MERGE_CONFLICTS") {
                 mergeConflicts = (e.details && e.details.conflicts) ? e.details.conflicts : []
-                var count = mergeConflicts.length + " conflict"
+                var count = mergeConflicts.length + " overlapping edit"
                         + (mergeConflicts.length === 1 ? "" : "s")
                 if (sentChoices)
                     // Choices only apply when every version has a MuseScore file (.mscx).
-                    mergeStatus = "Your choices couldn't be applied to " + count + "."
-                        + " This usually means one of the versions was committed without an"
-                        + " .mscx file (the score wasn't saved as an Uncompressed MuseScore folder)."
-                        + " Merge by hand instead: open the source branch, make it match what"
-                        + " you want, commit, then merge again."
+                    mergeStatus = "Your choices couldn't be applied automatically to " + count + "."
+                        + " This usually means one of the versions wasn't saved as an"
+                        + " Uncompressed MuseScore folder (.mscx)."
+                        + " Open the draft in MuseScore, apply the edits you want, save a new version, and try again."
                 else
-                    mergeStatus = count + ". Choose which branch's version to keep for each,"
-                        + " then press \"Merge with these choices\"."
+                    mergeStatus = count + ". Choose which draft to keep for each overlap below,"
+                        + " then press \"Combine with these choices\"."
                 startConflictNotePolling(number)
             } else if (status === 409 && code === "NEEDS_MANUAL_MERGE") {
-                mergeStatus = "This can't be merged automatically. "
-                        + (e.message ? e.message + " " : "")
-                        + "Merge the target into the source branch by hand in MuseScore,"
-                        + " commit to the source branch, then merge again."
+                mergeStatus = "These drafts can't be combined automatically. "
+                        + "Open the score in MuseScore, apply the edits you want, save a new version, and try again."
             } else if (status === 409 && code === "STALE_PARENT") {
-                mergeStatus = "A branch moved during the merge. Try merging again."
+                mergeStatus = "A newer version was saved while combining. Try combining again."
             } else if (status === 503) {
-                mergeStatus = "The merge service is temporarily unavailable. Try again."
+                mergeStatus = "The combining service is temporarily unavailable. Try again shortly."
             } else {
                 mergeStatus = apiErrorText(status, body)
             }
@@ -1910,16 +1957,15 @@ MuseScore {
         createBranchError = ""
         createBranchInfo = ""
         if (!canCreateBranch()) {
-            createBranchError = "Only editors, admins, and owners can create branches."
+            createBranchError = "Only collaborators, managers, and owners can create drafts."
             return
         }
         if (!validBranchName(name)) {
-            createBranchError = "Branch names are 1-64 characters: letters, numbers, . _ - /."
-                    + " They can't start with / or ., end with / or .lock, or contain .. or //."
+            createBranchError = "Draft names can be 1–64 characters using letters, numbers, hyphens, underscores, dots, or slashes (no spaces)."
             return
         }
         if (!startOption || !startOption.hash) {
-            createBranchError = "Commit something first: a new branch has to start from a commit."
+            createBranchError = "Save a version of your score first before creating a separate draft."
             return
         }
         createBranchBusy = true
@@ -1932,11 +1978,11 @@ MuseScore {
                     var created = data.branch || { name: name }
                     if (startOption.isCurrent) {
                         currentBranch = created.name
-                        createBranchInfo = "Created " + created.name
-                                + " and switched to it. Your next commit goes there."
+                        createBranchInfo = "Created draft \"" + displayBranch(created.name)
+                                + "\" and switched to it. Your next saved version goes here."
                     } else {
-                        createBranchInfo = "Created " + created.name
-                                + ". Click it below to open it."
+                        createBranchInfo = "Created draft \"" + displayBranch(created.name)
+                                + "\". Click it below to open it."
                     }
                     createBranchFormOpen = false
                     loadProjectBranches()
@@ -1944,11 +1990,11 @@ MuseScore {
                 }
                 var e = body.error || {}
                 if (e.code === "BRANCH_EXISTS")
-                    createBranchError = "A branch named " + name + " already exists."
+                    createBranchError = "A draft named \"" + name + "\" already exists."
                 else if (e.code === "AMBIGUOUS_HASH")
-                    createBranchError = "That commit hash is ambiguous. Refresh and try again."
+                    createBranchError = "Could not identify that starting version. Refresh and try again."
                 else if (status === 404)
-                    createBranchError = "That commit or project no longer exists. Refresh and try again."
+                    createBranchError = "That version or project no longer exists. Refresh and try again."
                 else
                     createBranchError = apiErrorText(status, body)
             })
@@ -1973,12 +2019,12 @@ MuseScore {
                 branchActionBusy = ""
                 if (status === 200) {
                     createBranchInfo = archived
-                        ? "Removed " + name + ". Turn on \"Show removed branches\" to restore it."
-                        : "Restored " + name + "."
+                        ? "Archived \"" + displayBranch(name) + "\". Turn on \"Show archived drafts\" to restore it."
+                        : "Restored \"" + displayBranch(name) + "\"."
                     if (archived && currentBranch === name) {
                         currentBranch = currentProjectDefaultBranch
-                        createBranchInfo += " Open " + currentProjectDefaultBranch
-                                + " before your next commit."
+                        createBranchInfo += " Open " + displayBranch(currentProjectDefaultBranch)
+                                + " before saving your next version."
                     }
                     loadProjectBranches()
                     loadOpenPullRequests()
@@ -1986,9 +2032,9 @@ MuseScore {
                 }
                 var e = body.error || {}
                 if (e.code === "VALIDATION_FAILED")
-                    createBranchError = "The project's main branch can't be removed."
+                    createBranchError = "The Main Score draft can't be archived."
                 else if (status === 403)
-                    createBranchError = "Only admins and the owner can remove branches."
+                    createBranchError = "Only managers and the owner can archive drafts."
                 else
                     createBranchError = apiErrorText(status, body)
             })
@@ -2355,32 +2401,32 @@ MuseScore {
     }
 
     function syncBannerText() {
-        var b = currentBranch
+        var b = displayBranch(currentBranch)
         if (syncState === "checking") return "Checking for updates on " + b + "..."
         if (syncState === "same")
-            return "✓  Up to date with " + b + " (" + scoreCommitHash.substring(0, 7) + ")."
+            return "✓  You have the latest version of " + b + "."
         if (syncState === "behind")
-            return b + " has " + syncCommitsAhead + " new commit" + (syncCommitsAhead === 1 ? "" : "s")
-                   + " since your version. Pull to get your collaborators' changes."
+            return b + " has " + syncCommitsAhead + " newer version" + (syncCommitsAhead === 1 ? "" : "s")
+                   + ". Update to open your collaborators' changes."
         if (syncState === "unrelated")
-            return "Your score isn't part of " + b + "'s history (it may be from another branch)."
+            return "Your open score isn't from " + b + " (it may be from another draft)."
         if (syncState === "unknown")
-            return "Can't tell whether your score is the latest version of " + b + "."
+            return "Can't tell whether your open score is the latest version of " + b + "."
         if (syncState === "noScore") return "No score is open."
         if (syncState === "otherProject")
-            return "The open score is from " + (scoreProjectName || "another project")
+            return "The open score belongs to " + (scoreProjectName || "another project")
                    + ", not " + currentProjectName + "."
         if (syncState === "empty")
-            return b + " has no commits yet. Commit your score to save its first version."
+            return b + " has no saved versions yet. Save your score to create its first version."
         if (syncState === "error") return syncError
         return ""
     }
 
     function syncButtonText() {
-        if (syncState === "behind") return "Pull latest  ↓"
+        if (syncState === "behind") return "Open latest version  ↓"
         if (syncState === "otherProject") return "Open " + currentProjectName + "  →"
         if (syncState === "unrelated" || syncState === "unknown" || syncState === "noScore")
-            return "Open latest version of " + currentBranch
+            return "Open latest version of " + displayBranch(currentBranch)
         return ""
     }
 
@@ -2913,17 +2959,20 @@ MuseScore {
 
             Row {
                 anchors.fill: parent
-                anchors.leftMargin: 15
+                anchors.leftMargin: 16
                 spacing: 10
 
-                // The website's logo (images/navbar_trebleclef.png next to this
-                // file). Falls back to a treble clef character if it's missing.
+                // The website's white SVG wordmark (images/scorecontrol-white.svg next to
+                // this file). Falls back to white SCORECONTROL text if the folder isn't present.
                 Image {
                     id: headerLogo
                     anchors.verticalCenter: parent.verticalCenter
-                    source: Qt.resolvedUrl("images/navbar_trebleclef.png")
-                    height: 36
-                    width: status === Image.Ready ? height * sourceSize.width / sourceSize.height : 0
+                    source: Qt.resolvedUrl("images/scorecontrol-white.svg")
+                    height: 22
+                    sourceSize.height: 44
+                    width: status === Image.Ready && sourceSize.height > 0
+                           ? Math.round(height * sourceSize.width / sourceSize.height)
+                           : 0
                     fillMode: Image.PreserveAspectFit
                     smooth: true
                     mipmap: true
@@ -2933,17 +2982,11 @@ MuseScore {
                 Text {
                     visible: headerLogo.status !== Image.Ready
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "\u266B"
-                    color: themeNavbarText
-                    font.pixelSize: 20
-                }
-
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Score Control"
-                    color: themeNavbarText
-                    font.pixelSize: 16
+                    text: "SCORECONTROL"
+                    color: "#ffffff"
+                    font.pixelSize: 18
                     font.bold: true
+                    font.letterSpacing: 0.8
                 }
             }
         }
@@ -2963,115 +3006,126 @@ MuseScore {
                 visible: currentScreen === "login"
 
                 anchors.centerIn: parent
-                width: parent.width - 60
+                width: parent.width - 48
                 spacing: 14
 
                 Text {
-                    text: "◉"
-                    font.pixelSize: 60
-                    anchors.horizontalCenter: parent.horizontalCenter
-                }
-
-                Text {
-                    text: "Connect Your Account"
-                    font.pixelSize: 22
+                    text: "Sign in to ScoreControl"
+                    font.pixelSize: 24
                     font.bold: true
-                    color: themeInk
+                    color: themeSecondary
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
 
                 Text {
-                    text: "Log in to save and manage\n"
-                          + "your scores with MuseScore."
+                    text: "Sign in to save versions and collaborate\n"
+                          + "on your scores in MuseScore."
                     horizontalAlignment: Text.AlignHCenter
                     color: themeInk2
                     font.pixelSize: 13
                     width: parent.width
                 }
 
-                TextField {
-                    id: loginEmailField
+                Rectangle {
                     width: parent.width
-                    height: 42
-                    placeholderText: "Username or email"
-                    inputMethodHints: Qt.ImhNone
-                    enabled: !authBusy
-                }
+                    height: loginCardColumn.implicitHeight + 36
+                    radius: 14
+                    color: themeSurface
+                    border.color: themeLine
 
-                TextField {
-                    id: loginPasswordField
-                    width: parent.width
-                    height: 42
-                    placeholderText: "Password"
-                    echoMode: TextInput.Password
-                    enabled: !authBusy
-                    onAccepted: logIn(loginEmailField.text.trim(), text)
-                }
+                    Column {
+                        id: loginCardColumn
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 18
+                        spacing: 12
 
-                Text {
-                    visible: authError !== ""
-                    text: authError
-                    color: themeDel
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
-                Text {
-                    visible: authInfo !== ""
-                    text: authInfo
-                    color: themeAdd
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
+                        TextField {
+                            id: loginEmailField
+                            width: parent.width
+                            height: 42
+                            placeholderText: "Username or email"
+                            inputMethodHints: Qt.ImhNone
+                            enabled: !authBusy
+                        }
 
-                Button {
-                    id: forgotPasswordButton
-                    text: "Forgot password?"
-                    flat: true
-                    width: parent.width
-                    enabled: !authBusy
+                        TextField {
+                            id: loginPasswordField
+                            width: parent.width
+                            height: 42
+                            placeholderText: "Password"
+                            echoMode: TextInput.Password
+                            enabled: !authBusy
+                            onAccepted: logIn(loginEmailField.text.trim(), text)
+                        }
 
-                    contentItem: Text {
-                        text: forgotPasswordButton.text
-                        font: forgotPasswordButton.font
-                        color: (forgotPasswordButton.hovered || forgotPasswordButton.down) ? "#ffffff" : themeSecondary
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                        Text {
+                            visible: authError !== ""
+                            text: authError
+                            color: themeDel
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
+                        Text {
+                            visible: authInfo !== ""
+                            text: authInfo
+                            color: themeAdd
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
 
-                    onClicked: requestPasswordReset(loginEmailField.text.trim())
-                }
+                        Button {
+                            id: forgotPasswordButton
+                            text: "Forgot password?"
+                            flat: true
+                            width: parent.width
+                            enabled: !authBusy
 
-                Button {
-                    text: authBusy ? (authStage !== "" ? authStage : "Logging in...") : "Log in"
+                            contentItem: Text {
+                                text: forgotPasswordButton.text
+                                font: forgotPasswordButton.font
+                                color: (forgotPasswordButton.hovered || forgotPasswordButton.down) ? "#ffffff" : themeSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
 
-                    width: parent.width
-                    height: 45
-                    enabled: !authBusy
+                            onClicked: requestPasswordReset(loginEmailField.text.trim())
+                        }
 
-                    onClicked: logIn(loginEmailField.text.trim(), loginPasswordField.text)
-                }
+                        Button {
+                            text: authBusy ? (authStage !== "" ? authStage : "Signing in...") : "Sign in"
 
-                Button {
-                    id: createAccountButton
-                    text: "Create an account"
-                    flat: true
-                    width: parent.width
-                    enabled: !authBusy
+                            width: parent.width
+                            height: 44
+                            enabled: !authBusy
 
-                    contentItem: Text {
-                        text: createAccountButton.text
-                        font: createAccountButton.font
-                        color: (createAccountButton.hovered || createAccountButton.down) ? "#ffffff" : themeSecondary
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                            onClicked: logIn(loginEmailField.text.trim(), loginPasswordField.text)
+                        }
 
-                    onClicked: {
-                        authError = ""
-                        authInfo = ""
-                        currentScreen = "signup"
+                        Button {
+                            id: createAccountButton
+                            text: "Create an account"
+                            flat: true
+                            width: parent.width
+                            enabled: !authBusy
+
+                            contentItem: Text {
+                                text: createAccountButton.text
+                                font: createAccountButton.font
+                                color: (createAccountButton.hovered || createAccountButton.down) ? "#ffffff" : themeSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            onClicked: {
+                                authError = ""
+                                authInfo = ""
+                                currentScreen = "signup"
+                            }
+                        }
                     }
                 }
             }
@@ -3081,105 +3135,122 @@ MuseScore {
                 visible: currentScreen === "signup"
 
                 anchors.centerIn: parent
-                width: parent.width - 60
+                width: parent.width - 48
                 spacing: 14
 
                 Text {
-                    text: "Create an Account"
-                    font.pixelSize: 22
+                    text: "Create Your Account"
+                    font.pixelSize: 24
                     font.bold: true
-                    color: themeInk
+                    color: themeSecondary
                     anchors.horizontalCenter: parent.horizontalCenter
                 }
 
                 Text {
-                    text: "Sign up to start saving versions of\n"
-                          + "your scores."
+                    text: "Start saving versions and collaborating\n"
+                          + "on your scores today."
                     horizontalAlignment: Text.AlignHCenter
                     color: themeInk2
                     font.pixelSize: 13
                     width: parent.width
                 }
 
-                TextField {
-                    id: signupUsernameField
+                Rectangle {
                     width: parent.width
-                    height: 42
-                    placeholderText: "Username"
-                    enabled: !authBusy
-                }
+                    height: signupCardColumn.implicitHeight + 36
+                    radius: 14
+                    color: themeSurface
+                    border.color: themeLine
 
-                TextField {
-                    id: signupEmailField
-                    width: parent.width
-                    height: 42
-                    placeholderText: "Email"
-                    inputMethodHints: Qt.ImhEmailCharactersOnly
-                    enabled: !authBusy
-                }
+                    Column {
+                        id: signupCardColumn
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 18
+                        spacing: 12
 
-                TextField {
-                    id: signupPasswordField
-                    width: parent.width
-                    height: 42
-                    placeholderText: "Password"
-                    echoMode: TextInput.Password
-                    enabled: !authBusy
-                }
+                        TextField {
+                            id: signupUsernameField
+                            width: parent.width
+                            height: 42
+                            placeholderText: "Username"
+                            enabled: !authBusy
+                        }
 
-                TextField {
-                    id: signupConfirmField
-                    width: parent.width
-                    height: 42
-                    placeholderText: "Confirm password"
-                    echoMode: TextInput.Password
-                    enabled: !authBusy
-                    onAccepted: signUp(signupUsernameField.text.trim(),
-                                       signupEmailField.text.trim(),
-                                       signupPasswordField.text, text)
-                }
+                        TextField {
+                            id: signupEmailField
+                            width: parent.width
+                            height: 42
+                            placeholderText: "Email"
+                            inputMethodHints: Qt.ImhEmailCharactersOnly
+                            enabled: !authBusy
+                        }
 
-                Text {
-                    visible: authError !== ""
-                    text: authError
-                    color: themeDel
-                    font.pixelSize: 12
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                }
+                        TextField {
+                            id: signupPasswordField
+                            width: parent.width
+                            height: 42
+                            placeholderText: "Password"
+                            echoMode: TextInput.Password
+                            enabled: !authBusy
+                        }
 
-                Button {
-                    text: authBusy ? (authStage !== "" ? authStage : "Creating account...") : "Create account"
+                        TextField {
+                            id: signupConfirmField
+                            width: parent.width
+                            height: 42
+                            placeholderText: "Confirm password"
+                            echoMode: TextInput.Password
+                            enabled: !authBusy
+                            onAccepted: signUp(signupUsernameField.text.trim(),
+                                               signupEmailField.text.trim(),
+                                               signupPasswordField.text, text)
+                        }
 
-                    width: parent.width
-                    height: 45
-                    enabled: !authBusy
+                        Text {
+                            visible: authError !== ""
+                            text: authError
+                            color: themeDel
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                        }
 
-                    onClicked: signUp(signupUsernameField.text.trim(),
-                                      signupEmailField.text.trim(),
-                                      signupPasswordField.text,
-                                      signupConfirmField.text)
-                }
+                        Button {
+                            text: authBusy ? (authStage !== "" ? authStage : "Creating account...") : "Create account"
 
-                Button {
-                    id: backToLoginButton
-                    text: "‹  Back to log in"
-                    flat: true
-                    width: parent.width
-                    enabled: !authBusy
+                            width: parent.width
+                            height: 44
+                            enabled: !authBusy
 
-                    contentItem: Text {
-                        text: backToLoginButton.text
-                        font: backToLoginButton.font
-                        color: (backToLoginButton.hovered || backToLoginButton.down) ? "#ffffff" : themeSecondary
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                            onClicked: signUp(signupUsernameField.text.trim(),
+                                              signupEmailField.text.trim(),
+                                              signupPasswordField.text,
+                                              signupConfirmField.text)
+                        }
 
-                    onClicked: {
-                        authError = ""
-                        authInfo = ""
-                        currentScreen = "login"
+                        Button {
+                            id: backToLoginButton
+                            text: "‹  Back to sign in"
+                            flat: true
+                            width: parent.width
+                            enabled: !authBusy
+
+                            contentItem: Text {
+                                text: backToLoginButton.text
+                                font: backToLoginButton.font
+                                color: (backToLoginButton.hovered || backToLoginButton.down) ? "#ffffff" : themeSecondary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            onClicked: {
+                                authError = ""
+                                authInfo = ""
+                                currentScreen = "login"
+                            }
+                        }
                     }
                 }
             }
@@ -3334,7 +3405,7 @@ MuseScore {
                                     Text {
                                         id: roleText
                                         anchors.centerIn: parent
-                                        text: String(modelData.role || "").toLowerCase()
+                                        text: displayRole(modelData.role)
                                         font.pixelSize: 10
                                         color: themeInk2
                                     }
@@ -3522,7 +3593,7 @@ MuseScore {
                     }
 
                     Text {
-                        text: "Commit message"
+                        text: "First version note"
                         font.bold: true
                         color: themeInk
                     }
@@ -3533,13 +3604,13 @@ MuseScore {
                         width: parent.width
                         height: 42
 
-                        text: "Initial commit from MuseScore"
-                        placeholderText: "Commit message"
+                        text: "First version from MuseScore"
+                        placeholderText: "Version note"
                         enabled: !projectBusy
                     }
 
                     Text {
-                        text: "Saved for later; project creation starts with an empty main branch."
+                        text: "Used when you save your first version on Main Score."
                         color: themeInk2
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap
@@ -3568,7 +3639,7 @@ MuseScore {
                     }
 
                     Text {
-                        text: "This creates the project with a main branch."
+                        text: "Starts a new project with a Main Score draft ready for your first version."
                         color: themeInk2
                         font.pixelSize: 11
                         horizontalAlignment: Text.AlignHCenter
@@ -3630,7 +3701,7 @@ MuseScore {
                     }
 
                     Text {
-                        text: "⑂  " + currentBranch
+                        text: "⑂  " + displayBranch(currentBranch)
                         color: themeSecondary
                         font.pixelSize: 13
                     }
@@ -3655,7 +3726,7 @@ MuseScore {
                                 width: parent.width
 
                                 Text {
-                                    text: "CURRENT COMMIT"
+                                    text: "LATEST SAVED VERSION"
                                     font.pixelSize: 10
                                     font.bold: true
                                     color: themeInk2
@@ -3692,8 +3763,8 @@ MuseScore {
                             // Empty branch (new project)
                             Text {
                                 visible: commitError === "" && !hasCommit && !commitLoading
-                                text: "No commits yet on " + currentBranch + ".\n"
-                                      + "Commit your score to save its first version."
+                                text: "No saved versions on " + displayBranch(currentBranch) + " yet.\n"
+                                      + "Save your score to create its first version."
                                 color: themeInk2
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
@@ -3703,17 +3774,10 @@ MuseScore {
                             // Real commit
                             Text {
                                 visible: hasCommit
-                                text: commitShortHash
+                                text: commitTitle(commitMessage) || "Saved version"
                                 font.bold: true
-                                font.family: "Courier"
+                                font.pixelSize: 13
                                 color: themeInk
-                            }
-
-                            Text {
-                                visible: hasCommit
-                                text: "\"" + commitTitle(commitMessage) + "\""
-                                color: themeInk2
-                                font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                                 width: parent.width
                             }
@@ -3823,7 +3887,7 @@ MuseScore {
                     }
 
                     Button {
-                        text: "Create New Commit  →"
+                        text: "Save New Version  →"
 
                         width: parent.width
                         height: 43
@@ -3836,7 +3900,7 @@ MuseScore {
                     }
 
                     Button {
-                        text: "Pull Requests"
+                        text: "Merge Proposals"
                               + (openPullRequests.length > 0
                                  ? "  (" + openPullRequests.length + " open)" : "")
                               + "  →"
@@ -3847,7 +3911,7 @@ MuseScore {
                     }
 
                     Button {
-                        text: "Switch to a Commit  →"
+                        text: "Version History  →"
 
                         width: parent.width
                         height: 43
@@ -3858,7 +3922,7 @@ MuseScore {
                     }
 
                     Button {
-                        text: "Switch to a Branch  →"
+                        text: "Switch Draft  →"
 
                         width: parent.width
                         height: 43
@@ -3874,7 +3938,7 @@ MuseScore {
                         spacing: 8
 
                         Button {
-                            text: "Score Metadata"
+                            text: "Version Info"
                             width: (parent.width - parent.spacing) / 2
                             height: parent.height
                             onClicked: currentScreen = "metadata"
@@ -3987,7 +4051,7 @@ MuseScore {
 
                     Text {
                         width: parent.width
-                        text: currentProjectName + "  ·  you are " + currentProjectRole.toLowerCase()
+                        text: currentProjectName + "  ·  you are " + displayRole(currentProjectRole)
                         color: themeInk2
                         font.pixelSize: 12
                         elide: Text.ElideRight
@@ -4191,13 +4255,13 @@ MuseScore {
                                 }
                             }
 
-                            // ROLE: a pill like the owner's, or a same-size dropdown for admins/owner
+                            // ROLE: a pill like the owner's, or a same-size dropdown for managers/owner
                             Item {
                                 id: memberRoleArea
                                 anchors.right: memberActionArea.left
                                 anchors.rightMargin: memberActionArea.width > 0 ? 8 : 0
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: memberCardBox.canEdit ? 100 : memberRolePill.width
+                                width: memberCardBox.canEdit ? 118 : memberRolePill.width
                                 height: 26
 
                                 ComboBox {
@@ -4208,14 +4272,15 @@ MuseScore {
                                     anchors.fill: parent
                                     font.pixelSize: 12
                                     model: currentProjectRole === "OWNER"
-                                           ? ["ADMIN", "EDITOR", "VIEWER"]
-                                           : ["EDITOR", "VIEWER"]
-                                    currentIndex: memberRoleCombo.model.indexOf(memberCardBox.role)
+                                           ? ["Manager", "Collaborator", "Viewer"]
+                                           : ["Collaborator", "Viewer"]
+                                    currentIndex: memberRoleCombo.model.indexOf(displayRole(memberCardBox.role))
                                     enabled: !membersBusy
                                     // Picking a new role saves it right away.
                                     onActivated: {
-                                        if (currentText !== memberCardBox.role)
-                                            updateProjectMemberRole(modelData, currentText)
+                                        var nextRole = roleFromDisplay(currentText)
+                                        if (nextRole !== memberCardBox.role)
+                                            updateProjectMemberRole(modelData, nextRole)
                                     }
                                 }
 
@@ -4232,8 +4297,7 @@ MuseScore {
                                     Text {
                                         id: memberRoleText
                                         anchors.centerIn: parent
-                                        text: memberCardBox.role.charAt(0)
-                                              + memberCardBox.role.substring(1).toLowerCase()
+                                        text: displayRole(memberCardBox.role)
                                         color: "white"
                                         font.pixelSize: 12
                                         font.bold: true
@@ -4290,7 +4354,7 @@ MuseScore {
                                 width: parent.width
                                 placeholderText: "Username"
                                 enabled: !membersBusy
-                                onAccepted: addProjectMember(text, addMemberRoleCombo.currentText)
+                                onAccepted: addProjectMember(text, roleFromDisplay(addMemberRoleCombo.currentText))
                             }
 
                             Row {
@@ -4305,8 +4369,8 @@ MuseScore {
                                     id: addMemberRoleCombo
                                     width: parent.width - addMemberButton.width - parent.spacing
                                     model: currentProjectRole === "OWNER"
-                                           ? ["ADMIN", "EDITOR", "VIEWER"]
-                                           : ["EDITOR", "VIEWER"]
+                                           ? ["Manager", "Collaborator", "Viewer"]
+                                           : ["Collaborator", "Viewer"]
                                     enabled: !membersBusy
                                 }
 
@@ -4316,7 +4380,7 @@ MuseScore {
                                     text: membersBusy ? "..." : "Add"
                                     enabled: !membersBusy && memberUsernameField.text.trim() !== ""
                                     onClicked: addProjectMember(memberUsernameField.text,
-                                                                addMemberRoleCombo.currentText)
+                                                                roleFromDisplay(addMemberRoleCombo.currentText))
                                 }
                             }
                         }
@@ -4369,13 +4433,13 @@ MuseScore {
                     }
 
                     Text {
-                        text: "Commit Changes"
+                        text: "Save New Version"
                         font.pixelSize: 22
                         font.bold: true
                     }
 
                     Text {
-                        text: "Branch: " + currentBranch
+                        text: "Draft: " + displayBranch(currentBranch)
                         color: themeInk2
                     }
 
@@ -4403,8 +4467,8 @@ MuseScore {
                                 color: openMscxPath !== "" ? themeAdd : themeConf
                                 font.bold: true
                                 text: openMscxPath !== ""
-                                      ? "✓  Includes the MuseScore file: " + openMscxPath
-                                      : "No .mscx file found for this score"
+                                      ? "✓  MuseScore project linked (automatic combining enabled)"
+                                      : "Link your MuseScore folder for automatic combining"
                             }
 
                             Text {
@@ -4413,10 +4477,9 @@ MuseScore {
                                 wrapMode: Text.WordWrap
                                 font.pixelSize: 11
                                 color: themeInk2
-                                text: "Without it, this commit uploads MusicXML only, and pull requests"
-                                      + " that include it can't merge automatically. Save the score with"
-                                      + " File → Save As → Uncompressed MuseScore folder, then paste where"
-                                      + " you saved it (the .mscx file or its folder):"
+                                text: "To combine edits with collaborators automatically later, save this"
+                                      + " score once via File → Save As → Uncompressed MuseScore folder,"
+                                      + " then paste the folder path below:"
                             }
 
                             Row {
@@ -4549,7 +4612,7 @@ MuseScore {
                     TextField {
                         id: forkBranchField
                         width: parent.width
-                        placeholderText: "Fork branch name (only if needed)"
+                        placeholderText: "New draft name (only if a newer version exists)"
                         text: forkBranchName
                         onTextChanged: forkBranchName = text
                     }
@@ -4560,7 +4623,7 @@ MuseScore {
                     }
 
                     Button {
-                        text: "Commit"
+                        text: "Save Version"
 
                         width: parent.width
                         height: 45
@@ -4615,13 +4678,13 @@ MuseScore {
                     }
 
                     Text {
-                        text: "Select Commit"
+                        text: "Version History"
                         font.pixelSize: 22
                         font.bold: true
                     }
 
                     Text {
-                        text: "Choose a previous version of this score."
+                        text: "Choose a saved version of this score to open."
                         color: themeInk2
                         font.pixelSize: 12
                     }
@@ -4665,14 +4728,17 @@ MuseScore {
                                 spacing: 4
 
                                 Text {
-                                    text: "●  " + (modelData.shortHash
-                                          || modelData.hash.substring(0, 7))
-                                    font.family: "Courier"
+                                    text: "●  " + (commitTitle(modelData.message) || "Saved version")
                                     font.bold: true
+                                    elide: Text.ElideRight
+                                    width: parent.width
                                 }
                                 Text {
-                                    text: commitTitle(modelData.message) || "(no message)"
+                                    text: formatDate(modelData.createdAt)
+                                          + (modelData.author && modelData.author.username
+                                             ? "  ·  " + modelData.author.username : "")
                                     color: themeInk2
+                                    font.pixelSize: 11
                                     elide: Text.ElideRight
                                     width: parent.width
                                 }
@@ -4695,12 +4761,12 @@ MuseScore {
 
                     Text {
                         visible: !historyLoading && historyError === "" && historyCommits.length === 0
-                        text: "No commits found on " + currentBranch + "."
+                        text: "No saved versions on " + displayBranch(currentBranch) + " yet."
                         color: themeInk2
                     }
 
                     Button {
-                        text: "Use This Commit"
+                        text: "Open This Version"
                         width: parent.width
                         height: 45
                         enabled: !pullBusy && selectedHistoryCommit !== null
@@ -4768,7 +4834,7 @@ MuseScore {
                     }
 
                     Text {
-                        text: "Switch Branch"
+                        text: "Switch Draft"
                         font.pixelSize: 22
                         font.bold: true
                     }
@@ -4783,7 +4849,7 @@ MuseScore {
 
                     Button {
                         visible: canCreateBranch()
-                        text: createBranchFormOpen ? "Cancel new branch" : "＋ New branch"
+                        text: createBranchFormOpen ? "Cancel new draft" : "＋ New draft"
                         width: parent.width
                         height: 38
                         enabled: !createBranchBusy
@@ -4813,14 +4879,14 @@ MuseScore {
                             spacing: 6
 
                             Text {
-                                text: "Branch name"
+                                text: "Draft name"
                                 font.bold: true
                             }
 
                             TextField {
                                 id: newBranchNameField
                                 width: parent.width
-                                placeholderText: "e.g. verse-2 or ryan/new-voicing"
+                                placeholderText: "e.g. brass-arrangement or verse-2"
                                 enabled: !createBranchBusy
                                 onAccepted: createBranch(text,
                                     branchStartCombo.model[branchStartCombo.currentIndex])
@@ -4845,7 +4911,7 @@ MuseScore {
 
                             Text {
                                 visible: branchStartCombo.count === 0
-                                text: "This project has no commits yet. Commit first, then branch."
+                                text: "No saved versions yet. Save your score first, then create a draft."
                                 color: themeInk2
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap
@@ -4853,7 +4919,7 @@ MuseScore {
                             }
 
                             Button {
-                                text: createBranchBusy ? "Creating..." : "Create branch"
+                                text: createBranchBusy ? "Creating..." : "Create draft"
                                 width: parent.width
                                 height: 36
                                 enabled: !createBranchBusy && branchStartCombo.count > 0
@@ -4890,7 +4956,7 @@ MuseScore {
 
                     Text {
                         visible: branchesLoading
-                        text: "Loading branches..."
+                        text: "Loading drafts..."
                         color: themeInk2
                     }
 
@@ -4904,7 +4970,7 @@ MuseScore {
 
                     CheckBox {
                         visible: canArchiveBranches()
-                        text: "Show removed branches"
+                        text: "Show archived drafts"
                         checked: showArchivedBranches
                         onToggled: {
                             showArchivedBranches = checked
@@ -4938,11 +5004,11 @@ MuseScore {
                                 anchors.top: parent.top
                                 anchors.right: branchRowAction.left
                                 anchors.margins: 12
-                                text: "⑂  " + modelData.name
-                                      + (modelData.archived ? "  (removed)" : "") + "\n\n"
-                                      + (modelData.headHash
-                                         ? "Latest: " + modelData.headHash.substring(0, 7)
-                                         : "No commits yet")
+                                text: "⑂  " + displayBranch(modelData.name)
+                                      + (modelData.archived ? "  (archived)" : "") + "\n\n"
+                                      + (modelData.headMessage
+                                         ? commitTitle(modelData.headMessage)
+                                         : (modelData.headHash ? "Saved version available" : "No saved versions yet"))
                                       + (hasStash(modelData.name) ? "   ·   unfinished work saved" : "")
                                 color: modelData.archived ? themeInk2 : themeInk
                                 elide: Text.ElideRight
@@ -4982,7 +5048,7 @@ MuseScore {
                                 spacing: 8
 
                                 Text {
-                                    text: "Remove this branch?"
+                                    text: "Archive this draft?"
                                     color: themeDel
                                     font.pixelSize: 12
                                     anchors.verticalCenter: parent.verticalCenter
@@ -5049,7 +5115,7 @@ MuseScore {
                     }
 
                     Text {
-                        text: "Pull Requests"
+                        text: "Merge Proposals"
                         font.pixelSize: 22
                         font.bold: true
                     }
@@ -5065,10 +5131,16 @@ MuseScore {
                             palette.buttonText: themeInk
                             id: pullsFilterCombo
                             width: parent.width - pullsRefreshButton.width - parent.spacing
-                            model: ["open", "merged", "closed", "all"]
-                            currentIndex: Math.max(0, model.indexOf(pullsFilter))
+                            model: [
+                                { value: "open", label: "Open" },
+                                { value: "merged", label: "Combined" },
+                                { value: "closed", label: "Closed" },
+                                { value: "all", label: "All" }
+                            ]
+                            textRole: "label"
+                            currentIndex: Math.max(0, ["open", "merged", "closed", "all"].indexOf(pullsFilter))
                             onActivated: {
-                                pullsFilter = model[index]
+                                pullsFilter = model[index].value
                                 loadPullRequests()
                             }
                         }
@@ -5084,7 +5156,7 @@ MuseScore {
 
                     Button {
                         visible: canEditPulls()
-                        text: createPullFormOpen ? "Cancel new pull request" : "＋ New pull request"
+                        text: createPullFormOpen ? "Cancel new proposal" : "＋ New proposal"
                         width: parent.width
                         height: 38
                         enabled: !createPullBusy
@@ -5138,7 +5210,7 @@ MuseScore {
                             }
 
                             Text {
-                                text: "Merge changes from"
+                                text: "Combine changes from"
                                 font.bold: true
                             }
 
@@ -5171,7 +5243,7 @@ MuseScore {
 
                             Text {
                                 visible: projectBranches.length < 2
-                                text: "You need at least two branches. Create one on the branch screen first."
+                                text: "You need at least two drafts. Create one on the Switch Draft screen first."
                                 color: themeInk2
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap
@@ -5179,7 +5251,7 @@ MuseScore {
                             }
 
                             Button {
-                                text: createPullBusy ? "Opening..." : "Open pull request"
+                                text: createPullBusy ? "Opening..." : "Create proposal"
                                 width: parent.width
                                 height: 36
                                 enabled: !createPullBusy && projectBranches.length >= 2
@@ -5210,14 +5282,14 @@ MuseScore {
 
                     Text {
                         visible: pullsLoading
-                        text: "Loading pull requests..."
+                        text: "Loading merge proposals..."
                         color: themeInk2
                     }
 
                     Text {
                         visible: !pullsLoading && pullsError === "" && pullsList.length === 0
-                        text: pullsFilter === "all" ? "No pull requests yet."
-                                                    : "No " + pullsFilter + " pull requests."
+                        text: pullsFilter === "all" ? "No merge proposals yet."
+                                                    : "No " + displayPullStatus(pullsFilter).toLowerCase() + " proposals."
                         color: themeInk2
                     }
 
@@ -5247,9 +5319,9 @@ MuseScore {
                                 textFormat: Text.PlainText
                                 font.pixelSize: 12
                                 text: "#" + modelData.number + "  " + modelData.title + "\n"
-                                      + (modelData.source || "(deleted)") + "  →  "
-                                      + (modelData.target || "(deleted)")
-                                      + "   ·   " + modelData.status
+                                      + displayBranch(modelData.source) + "  →  "
+                                      + displayBranch(modelData.target)
+                                      + "   ·   " + displayPullStatus(modelData.status)
                                       + (modelData.author ? "   ·   " + modelData.author.username : "")
                             }
 
@@ -5289,7 +5361,7 @@ MuseScore {
 
                             Button {
                                 id: pullDetailBackButton
-                                text: "‹  Pull requests"
+                                text: "‹  Proposals"
                                 flat: true
                                 contentItem: Text {
                                     text: pullDetailBackButton.text
@@ -5321,7 +5393,7 @@ MuseScore {
 
                         Text {
                             visible: pullDetailLoading && !currentPull
-                            text: "Loading pull request..."
+                            text: "Loading proposal..."
                             color: themeInk2
                         }
 
@@ -5351,8 +5423,8 @@ MuseScore {
                             font.pixelSize: 12
                             color: themeInk2
                             text: !currentPull ? "" :
-                                  (currentPull.source || "(deleted branch)") + "  →  "
-                                  + (currentPull.target || "(deleted branch)")
+                                  displayBranch(currentPull.source) + "  →  "
+                                  + displayBranch(currentPull.target)
                                   + (currentPull.author ? "   ·   opened by "
                                      + currentPull.author.username : "")
                                   + "   ·   " + formatDate(currentPull.createdAt)
@@ -5371,7 +5443,7 @@ MuseScore {
                                 color: "white"
                                 font.pixelSize: 11
                                 font.bold: true
-                                text: currentPull ? currentPull.status : ""
+                                text: currentPull ? displayPullStatus(currentPull.status) : ""
                             }
                         }
 
@@ -5391,11 +5463,9 @@ MuseScore {
                             font.pixelSize: 12
                             color: "#8250df"
                             text: !currentPull || currentPull.status !== "merged" ? "" :
-                                  "Merged" + (currentPull.mergedBy ? " by "
+                                  "Combined" + (currentPull.mergedBy ? " by "
                                   + currentPull.mergedBy.username : "")
                                   + (currentPull.mergedAt ? " on " + formatDate(currentPull.mergedAt) : "")
-                                  + (currentPull.mergeCommitHash ? " as "
-                                     + currentPull.mergeCommitHash.substring(0, 7) : "")
                         }
 
                         // ACTIONS
@@ -5403,7 +5473,7 @@ MuseScore {
                             visible: !!currentPull && currentPull.status === "open" && canEditPulls()
                             width: parent.width
                             height: 40
-                            text: mergeBusy ? "Merging..." : "Merge pull request"
+                            text: mergeBusy ? "Combining..." : "Combine drafts"
                             enabled: !mergeBusy && !pullUpdateBusy
                                      && !!currentPull && !!currentPull.source && !!currentPull.target
                             onClicked: mergePullRequest(currentPullNumber)
@@ -5414,7 +5484,7 @@ MuseScore {
                                      && !!currentPull.mergeCommitHash && !!currentPull.target
                             width: parent.width
                             height: 40
-                            text: pullBusy ? "Opening..." : "Open merged score  →"
+                            text: pullBusy ? "Opening..." : "Open combined score  →"
                             enabled: !pullBusy
                             onClicked: {
                                 var mergedHash = currentPull.mergeCommitHash
@@ -5441,7 +5511,7 @@ MuseScore {
                             flat: true
                             text: pullUpdateBusy ? "..."
                                   : (currentPull && currentPull.status === "open"
-                                     ? "Close pull request" : "Reopen pull request")
+                                     ? "Close proposal" : "Reopen proposal")
                             enabled: !pullUpdateBusy && !mergeBusy
                             onClicked: setPullStatus(currentPullNumber,
                                 currentPull.status === "open" ? "closed" : "open")
@@ -5472,7 +5542,7 @@ MuseScore {
                         // CONFLICTS
                         Text {
                             visible: mergeConflicts.length > 0
-                            text: "Conflicts (" + mergeConflicts.length + ")"
+                            text: "Overlapping Edits (" + mergeConflicts.length + ")"
                             font.bold: true
                             font.pixelSize: 15
                         }
@@ -5509,15 +5579,15 @@ MuseScore {
                                         wrapMode: Text.WordWrap
                                         textFormat: Text.PlainText
                                         font.pixelSize: 12
-                                        text: modelData.location + "   [" + modelData.layer + "]\n"
+                                        text: modelData.location + "   [" + displayLayer(modelData.layer) + "]\n"
                                               + modelData.description
-                                              + (modelData.ours ? "\n" + (currentPull ? currentPull.target : "Target")
+                                              + (modelData.ours ? "\n" + displayBranch(currentPull ? currentPull.target : "")
                                                                    + ": " + modelData.ours : "")
-                                              + (modelData.theirs ? "\n" + (currentPull ? currentPull.source : "Source")
+                                              + (modelData.theirs ? "\n" + displayBranch(currentPull ? currentPull.source : "")
                                                                      + ": " + modelData.theirs : "")
-                                              + (modelData.base ? "\nBefore both: " + modelData.base : "")
+                                              + (modelData.base ? "\nOriginal (before both): " + modelData.base : "")
                                               + "\n\n" + (modelData.note
-                                                          ? "Note: " + modelData.note
+                                                          ? "AI note: " + modelData.note
                                                           : "Explanation loading…")
                                     }
 
@@ -5551,7 +5621,7 @@ MuseScore {
                                                     font.pixelSize: 12
                                                     font.bold: picked
                                                     color: picked ? "white" : themeSecondary
-                                                    text: (picked ? "✓ " : "") + "Keep " + modelData.branch + "'s"
+                                                    text: (picked ? "✓ " : "") + "Keep " + displayBranch(modelData.branch)
                                                 }
 
                                                 MouseArea {
@@ -5592,7 +5662,7 @@ MuseScore {
                                     width: (parent.width - 8) / 2
                                     height: 34
                                     font.pixelSize: 12
-                                    text: "All " + (currentPull ? currentPull.target : "") + "'s"
+                                    text: "All " + displayBranch(currentPull ? currentPull.target : "")
                                     enabled: !mergeBusy
                                     onClicked: setAllConflictChoices("ours")
                                 }
@@ -5601,7 +5671,7 @@ MuseScore {
                                     width: (parent.width - 8) / 2
                                     height: 34
                                     font.pixelSize: 12
-                                    text: "All " + (currentPull ? currentPull.source : "") + "'s"
+                                    text: "All " + displayBranch(currentPull ? currentPull.source : "")
                                     enabled: !mergeBusy
                                     onClicked: setAllConflictChoices("theirs")
                                 }
@@ -5610,7 +5680,7 @@ MuseScore {
                             Button {
                                 width: parent.width
                                 height: 40
-                                text: mergeBusy ? "Merging..." : "Merge with these choices"
+                                text: mergeBusy ? "Combining..." : "Combine with these choices"
                                 enabled: !mergeBusy && !pullUpdateBusy
                                          && chosenConflictCount() === mergeConflicts.length
                                 onClicked: mergeWithChoices()
@@ -5623,7 +5693,7 @@ MuseScore {
                                 font.pixelSize: 11
                                 color: themeInk2
                                 text: chosenConflictCount() + " of " + mergeConflicts.length
-                                      + " chosen. Pick a version for every conflict to merge."
+                                      + " chosen. Pick a version for every overlap to combine."
                             }
                         }
 
@@ -5648,13 +5718,13 @@ MuseScore {
                             wrapMode: Text.WordWrap
                             font.pixelSize: 11
                             color: themeInk2
-                            text: "See the changes as sheet music: on the website, open Pull requests,"
+                            text: "See the changes as sheet music: on the website, open Proposals,"
                                   + " then #" + currentPullNumber + "."
                         }
 
                         Text {
                             visible: pullChangesLoading
-                            text: "Comparing the branches..."
+                            text: "Comparing the drafts..."
                             color: themeInk2
                         }
 
@@ -5686,9 +5756,7 @@ MuseScore {
                             text: !pullChanges ? "" :
                                   pullChanges.score.basis === "unchanged"
                                   ? "The score itself didn't change."
-                                  : "A bar-by-bar comparison isn't available for this pull request"
-                                    + " (the engine is off or slow, the branches share no history,"
-                                    + " or the score files aren't readable by the diff engine)."
+                                  : "A bar-by-bar comparison isn't available for this proposal right now."
                         }
 
                         Text {
@@ -5794,15 +5862,15 @@ MuseScore {
                             }
 
                             Text {
-                                text: "You don't have direct access to this branch."
+                                text: "You don't have direct access to this draft."
                                 color: themeInk
                                 wrapMode: Text.WordWrap
                                 width: parent.width
                             }
 
                             Text {
-                                text: "This branch requires additional\n"
-                                      + "historical information."
+                                text: "This draft requires additional\n"
+                                      + "permission from the project owner."
                                 color: themeInk2
                                 font.pixelSize: 11
                             }
@@ -5810,7 +5878,7 @@ MuseScore {
                     }
 
                     Button {
-                        text: "Request Commit Hashes"
+                        text: "View Version History"
 
                         width: parent.width
                         height: 45
@@ -5957,13 +6025,13 @@ MuseScore {
                     }
 
                     Text {
-                        text: "Score Metadata"
+                        text: "Version Info"
                         font.pixelSize: 22
                         font.bold: true
                     }
 
                     Text {
-                        text: "Information stored with this score."
+                        text: "Details saved with this score."
                         color: themeInk2
                         font.pixelSize: 12
                     }
@@ -5993,7 +6061,7 @@ MuseScore {
                         Text {
                             anchors.fill: parent
                             anchors.margins: 12
-                            text: "Branch        " + currentBranch
+                            text: "Draft         " + displayBranch(currentBranch)
                             font.pixelSize: 12
                         }
                     }
@@ -6008,7 +6076,7 @@ MuseScore {
                         Text {
                             anchors.fill: parent
                             anchors.margins: 12
-                            text: "Commit        " + (hasCommit ? commitShortHash : "none yet")
+                            text: "Version ID    " + (hasCommit ? commitShortHash : "none yet")
                             font.pixelSize: 12
                         }
                     }
@@ -6023,7 +6091,7 @@ MuseScore {
                         Text {
                             anchors.fill: parent
                             anchors.margins: 12
-                            text: "Message       " + (hasCommit ? commitTitle(commitMessage) : "-")
+                            text: "Note          " + (hasCommit ? commitTitle(commitMessage) : "-")
                             font.pixelSize: 12
                         }
                     }
@@ -6087,7 +6155,7 @@ MuseScore {
                             font.pixelSize: 16
                             font.bold: true
                             text: stashPrompt === "leave" ? "Save your unfinished work?"
-                                  : "Unfinished work on " + stashTargetBranch
+                                  : "Unfinished work on " + displayBranch(stashTargetBranch)
                         }
 
                         Text {
@@ -6100,24 +6168,22 @@ MuseScore {
                                   ? "The open score is from " + (scoreProjectName || "another project")
                                     + ". Opening " + currentProjectName + " replaces it. If it has"
                                     + " changes you want to keep, cancel, open that project, and"
-                                    + " commit or save them there first."
+                                    + " save them there first."
                                   : stashPrompt === "leave" && stashTargetBranch === stashFromBranch
-                                  ? "Before opening the latest version of " + stashTargetBranch
-                                    + ", save your changes as unfinished work on " + stashFromBranch
+                                  ? "Before opening the latest version of " + displayBranch(stashTargetBranch)
+                                    + ", save your changes as unfinished work on " + displayBranch(stashFromBranch)
                                     + "? It stays on this computer and isn't uploaded. You can"
-                                    + " restore it later from the branch screen."
+                                    + " restore it later from the Switch Draft screen."
                                   : stashPrompt === "leave"
-                                  ? "Before switching to " + stashTargetBranch
+                                  ? "Before switching to " + displayBranch(stashTargetBranch)
                                     + ", save the open score as unfinished work on "
-                                    + stashFromBranch + "? It stays on this computer and isn't"
+                                    + displayBranch(stashFromBranch) + "? It stays on this computer and isn't"
                                     + " uploaded. You can restore it when you come back to "
-                                    + stashFromBranch + "."
-                                  : "You saved unfinished work on " + stashTargetBranch
+                                    + displayBranch(stashFromBranch) + "."
+                                  : "You saved unfinished work on " + displayBranch(stashTargetBranch)
                                     + (stashTargetInfo && stashTargetInfo.savedAt
                                        ? " on " + formatDate(stashTargetInfo.savedAt) : "")
-                                    + (stashTargetInfo && stashTargetInfo.shortHash
-                                       ? ", based on commit " + stashTargetInfo.shortHash : "")
-                                    + ". Restore it, or open the branch's latest commit?"
+                                    + ". Restore it, or open this draft's latest version?"
                         }
 
                         Text {
@@ -6135,7 +6201,7 @@ MuseScore {
                             width: parent.width
                             height: 38
                             text: stashBusy ? "Saving..."
-                                  : (stashTargetBranch === stashFromBranch ? "Save and pull" : "Save and switch")
+                                  : (stashTargetBranch === stashFromBranch ? "Save and update" : "Save and switch")
                             enabled: !stashBusy
                             onClicked: stashAndSwitch()
                         }
@@ -6145,7 +6211,7 @@ MuseScore {
                             width: parent.width
                             height: 36
                             text: !stashPromptAllowSave ? "Open without saving"
-                                  : (stashTargetBranch === stashFromBranch ? "Pull without saving"
+                                  : (stashTargetBranch === stashFromBranch ? "Update without saving"
                                                                            : "Switch without saving")
                             enabled: !stashBusy
                             onClicked: continueBranchSwitch()
@@ -6164,7 +6230,7 @@ MuseScore {
                             visible: stashPrompt === "restore"
                             width: parent.width
                             height: 36
-                            text: "Open latest commit (keep my saved work)"
+                            text: "Open latest version (keep my saved work)"
                             onClicked: openLatestForSwitch()
                         }
 

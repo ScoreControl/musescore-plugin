@@ -2,9 +2,9 @@
 
 # ScoreControl MuseScore Plugin
 
-**Git for sheet music, right inside MuseScore.**
+**Collaborative score history, right inside MuseScore.**
 
-Commit versions of your score, work on branches, open and merge pull requests, and pull your collaborators' changes without leaving the editor.
+Save versions of your score, explore alternate arrangements in separate drafts, compare bars and combine edits through merge proposals, and open your collaborators' updates without leaving MuseScore.
 
 ![Version](https://img.shields.io/badge/version-0.1-0969da?style=flat-square)
 ![MuseScore](https://img.shields.io/badge/MuseScore_Studio-4.x-1a7f37?style=flat-square)
@@ -24,7 +24,7 @@ Commit versions of your score, work on branches, open and merge pull requests, a
 
 ## About
 
-ScoreControl brings Git-style version control to music notation. This repository holds the **MuseScore plugin**: the panel inside MuseScore where you sign in, open a project, commit, switch branches, review and merge pull requests, and pull the latest version.
+ScoreControl brings collaborative version history to music notation. This repository holds the **MuseScore plugin**: the panel inside MuseScore where you sign in, open a score project, save versions, switch between drafts, review and combine merge proposals, and open the latest version from collaborators.
 
 The plugin is the client half of ScoreControl. It talks to the ScoreControl website's `/api` routes (live at **https://scorecontrol.vercel.app**) and never writes to the database directly. Logging in posts `identifier`, `password`, `rememberMe: false`, and `client: "plugin"` to `/api/auth/login`; the server answers with bearer tokens, which the plugin sends with every request.
 
@@ -83,7 +83,7 @@ You can check or change this location in **Preferences → General → Folders �
 ### 4. Run it
 
 1. Open a score, so you're on the **Score** tab.
-2. Open the **Plugins** menu and choose the ScoreControl plugin. Its menu entry comes from the plugin's menu path, so it may be listed as **GitHub**.
+2. Open the **Plugins** menu and choose **ScoreControl**.
 
 To give it a keyboard shortcut, select it in **Home → Plugins** and choose **Edit shortcut**.
 
@@ -113,29 +113,29 @@ MuseScore 4 doesn't tell plugins where a score is saved, so the plugin looks for
 
 The **Commit** screen shows the result. A green box ("Includes the MuseScore file: …") means the `.mscx` goes up with the commit. An orange box ("No .mscx file found") means the commit will be MusicXML only: paste the path of the `.mscx` file or its folder and press **Use**. The plugin remembers it.
 
-### Commit, branch, and merge
+### Save versions, switch drafts, and combine arrangements
 
-1. **Log in** and open a project (or create one).
-2. **Switch to a branch** or **Switch to a commit** to open that version. The plugin downloads it (as `.mscx` when the commit has one) and opens it in MuseScore.
-3. **Work on the score.**
-4. **Create New Commit**: write a summary and an optional description, or press **Suggest** to have the server write them from your changes. Then press **Commit**. The plugin saves the score, exports MusicXML, and uploads both files.
-5. **Pull Requests → New pull request** proposes merging one branch into another. The pull request screen lists the changes bar by bar, and **Open on website** opens the project in your browser; its pull request page shows the diff as sheet music.
-6. **Merge pull request**:
-   - If the branches changed different bars, the server merges them automatically.
-   - If both branches changed the same bar, each conflict gets **Keep main's** / **Keep <branch>'s** buttons (or **All main's** / **All <branch>'s**). Pick a side for every conflict, then press **Merge with these choices**.
+1. **Sign in** and open a score project (or create one).
+2. Open **Switch Draft** or **Version History** to open any saved version directly in MuseScore.
+3. **Work on your score.**
+4. Click **Save New Version**: write a short version note (or click **Suggest** to have ScoreControl write one from your changes), then click **Save Version**. The plugin saves your score and uploads both the sheet music preview and your MuseScore file.
+5. Open **Merge Proposals → ＋ New proposal** to combine changes from one draft into another (for example, *brass-arrangement → Main Score*). Click **Open on website** to view and listen to the highlighted sheet music comparison in your browser.
+6. Click **Combine drafts**:
+   - If the two drafts edited different bars, ScoreControl combines them automatically.
+   - If both drafts edited the same bar, each overlapping edit gets **Keep Main Score** / **Keep `<draft>`** buttons (or quick-pick buttons for all). Choose which version to keep for each overlap, then click **Combine with these choices**.
 
 > [!IMPORTANT]
 > Automatic merging and conflict choices need a `.mscx` in **three** versions: both branches' latest commits **and the commit where the branch started**. A branch created from a MusicXML-only commit can't be merged automatically, even if later commits include the `.mscx`. Create new branches right after a commit that includes it.
 
 ### Stay up to date with collaborators
 
-The **Home** screen checks whether your open score is the branch's latest version:
+The **Home** screen checks whether your open score is the draft's latest saved version:
 
-- **Up to date**: nothing to do.
-- **N new commits**: press **Pull latest** to open the newest version.
-- **Can't tell / not part of this branch / another project's score**: press **Open latest version** (or **Open <project>**).
+- **You have the latest version**: nothing to do.
+- **N newer versions**: click **Open latest version** to load your collaborators' changes.
+- **Not from this draft / another project**: click **Open latest version** (or **Open `<project>`**).
 
-Before replacing the open score, the plugin checks for changes you haven't committed. If there are any, it offers to save them as **unfinished work** (a local stash, kept on this computer only) that you can restore when you come back to the branch.
+Before replacing the open score, the plugin checks for unsaved edits. If there are any, it offers to save them as **unfinished work** (kept privately on this computer) that you can restore whenever you switch back to that draft.
 
 ---
 
@@ -227,7 +227,7 @@ Diffs and merges need the backend's score engine (`ENGINE_URL` and `ENGINE_SECRE
 musescore-plugin/
 ├── ScoreControlPlugin.qml   # the plugin: config, API calls, and every screen
 ├── images/
-│   └── navbar_trebleclef.png   # header logo (falls back to ♫ if missing)
+│   └── scorecontrol-white.svg  # header logo (falls back to SCORECONTROL text if missing)
 ├── .gitignore               # stashes, temporary exports, downloaded scores
 └── README.md
 ```
