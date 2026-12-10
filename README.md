@@ -96,12 +96,12 @@ To give it a keyboard shortcut, select it in **Home → Plugins** and choose **E
 
 ### Save your score as `.mscx` first
 
-Automatic merging needs MuseScore's own file format in every version, and MuseScore 4 plugins can only read plain-text files, so the plugin uploads the uncompressed **`.mscx`** alongside the MusicXML. Save each score this way once:
+Automatic merging and playback/mixer diffs need MuseScore's own files in every version, and MuseScore 4 plugins can only read plain-text files, so the plugin uploads the uncompressed **`.mscx`** (plus the sibling **`audiosettings.json`** when present) alongside the MusicXML. Save each score this way once:
 
 1. **File → Save As…** and choose **Save to computer**.
 2. In the save window, open the **Save as type** dropdown and choose **Uncompressed MuseScore folder (experimental)**.
 3. Remove `.mscz` from the end of the file name, so it's just the score's name.
-4. Save it in your MuseScore **Scores** folder (`Documents\MuseScore4\Scores`). MuseScore creates a folder there with the `.mscx` inside.
+4. Save it in your MuseScore **Scores** folder (`Documents\MuseScore4\Scores`). MuseScore creates a folder there with the `.mscx` and `audiosettings.json` inside. The website's **Upload Version** dialog uses the exact same `.mscx` + `audiosettings.json` format so commits stay compatible between the browser and the plugin.
 
 > [!WARNING]
 > Don't save scores into the plugin's folder. If that folder is your Git clone, the score's files (`META-INF/`, `audiosettings.json`, `Thumbnails/`, …) show up as new files in Git.
@@ -118,7 +118,7 @@ The **Commit** screen shows the result. A green box ("Includes the MuseScore fil
 1. **Sign in** and open a score project (or create one).
 2. Open **Switch Draft** or **Version History** to open any saved version directly in MuseScore.
 3. **Work on your score.**
-4. Click **Save New Version**: write a short version note (or click **Suggest** to have ScoreControl write one from your changes), then click **Save Version**. The plugin saves your score and uploads both the sheet music preview and your MuseScore file.
+4. Click **Save New Version**: write a short version note (or click **Suggest** to have ScoreControl write one from your changes), then click **Save Version**. The plugin saves your score and uploads the sheet music preview, your `.mscx` MuseScore file, and `audiosettings.json` (if present in the score folder).
 5. Open **Merge Proposals → ＋ New proposal** to combine changes from one draft into another (for example, *brass-arrangement → Main Score*). Click **Open on website** to view and listen to the highlighted sheet music comparison in your browser.
 6. Click **Combine drafts**:
    - If the two drafts edited different bars, ScoreControl combines them automatically.

@@ -102,6 +102,7 @@ MuseScore {
     property var pendingCommitMetadata: null
     property string pendingCommitXml: ""
     property string pendingCommitMscx: ""
+    property string pendingCommitAudioSettings: ""
     // AI COMMIT MESSAGE (POST /commit-message-suggestions). Advisory only:
     // it fills the Summary/Description boxes and never blocks committing.
     property bool suggestBusy: false
@@ -174,6 +175,16 @@ MuseScore {
     FileIO {
         id: scoreFileIO
     }
+
+    // Dedicated FileIO + QProcess for ensuring the local artifacts subfolder exists.
+    FileIO {
+        id: dirCheckFileIO
+    }
+    QProcess {
+        id: dirProcess
+    }
+    property bool artifactsDirReady: false
+    property bool artifactsMigrated: false
 
     // LOCAL STASH STATE
     FileIO {
@@ -965,6 +976,10 @@ MuseScore {
             candidates.push(scores + "/" + name)
             candidates.push(scores + "/" + name + ".mscx")
         }
+        var artifacts = artifactsFolder()
+        if (artifacts !== "" && name !== "") {
+            candidates.push(artifacts + "/" + name + ".mscx")
+        }
         for (var i = 0; i < candidates.length; ++i) {
             var found = existingMscx(candidates[i])
             if (found !== "")
@@ -1005,6 +1020,33 @@ MuseScore {
         return ""
     }
 
+    // Reads the sibling audiosettings.json from an Uncompressed MuseScore folder
+    // (next to the open .mscx) so playback/mixer diffs work on plugin commits.
+    function readOpenAudioSettingsText() {
+        var mscxPath = resolveOpenMscxPath()
+        if (mscxPath === "")
+            return ""
+        var slash = mscxPath.lastIndexOf("/")
+        var audioPath = (slash >= 0 ? mscxPath.substring(0, slash + 1) : "") + "audiosettings.json"
+        scoreFileIO.source = audioPath
+        if (!scoreFileIO.exists())
+            return ""
+        var content = scoreFileIO.read()
+        if (!content)
+            return ""
+        var trimmed = String(content).trim()
+        if (trimmed === "")
+            return ""
+        try {
+            var parsed = JSON.parse(trimmed)
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+                return trimmed
+        } catch (e) {
+            console.warn("Ignoring unreadable audiosettings.json: " + e)
+        }
+        return ""
+    }
+
     // The plugin's own meta tags (scorecontrol-branch, -commit, -mscxPath, ...) only
     // matter on this computer. Every branch writes different values, so uploading
     // them makes every merge report a metadata conflict. Leave them out of commits;
@@ -1025,13 +1067,12 @@ MuseScore {
         // Flush any unsaved edits to the open .mscx file before reading it.
         if (resolveOpenMscxPath() !== "")
             scoreControlPlugin.cmd("file-save")
-        var pluginDir = Qt.resolvedUrl(".").toString()
-                .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
-        if (!pluginDir) {
+        var workDir = artifactsFolder()
+        if (!workDir) {
             callback(false, "", "MuseScore could not determine the plugin folder.")
             return
         }
-        var path = pluginDir + "/scorecontrol-temp-" + Date.now() + ".musicxml"
+        var path = workDir + "/scorecontrol-temp-" + Date.now() + ".musicxml"
         scoreFileIO.source = path
         pendingExportPath = path
         pendingExportCallback = callback
@@ -1086,8 +1127,9 @@ MuseScore {
     }
 
     // The multipart body shared by commits and commit-message suggestions:
-    // a JSON "metadata" part, the MusicXML as f0, and the .mscx as f1 (if any).
-    function buildScoreMultipart(boundary, metadata, xml, mscx) {
+    // a JSON "metadata" part, the MusicXML as f0, the .mscx as f1 (if any),
+    // and audiosettings.json as f2 (if any).
+    function buildScoreMultipart(boundary, metadata, xml, mscx, audioSettings) {
         var body = "--" + boundary + "\r\n"
                  + "Content-Disposition: form-data; name=\"metadata\"\r\n\r\n"
                  + JSON.stringify(metadata) + "\r\n"
@@ -1101,14 +1143,22 @@ MuseScore {
                   + "Content-Type: application/xml\r\n\r\n"
                   + mscx + "\r\n"
         }
+        if (audioSettings && audioSettings !== "") {
+            body += "--" + boundary + "\r\n"
+                  + "Content-Disposition: form-data; name=\"f2\"; filename=\"audiosettings.json\"\r\n"
+                  + "Content-Type: application/json\r\n\r\n"
+                  + audioSettings + "\r\n"
+        }
         return body + "--" + boundary + "--\r\n"
     }
 
     // The file list for commit or suggestion metadata.
-    function scoreFileEntries(mscx) {
+    function scoreFileEntries(mscx, audioSettings) {
         var files = [ { field: "f0", path: "sonata.musicxml", format: "MUSICXML", role: "primary" } ]
         if (mscx && mscx !== "")
             files.push({ field: "f1", path: "sonata.mscx", format: "MSCX", role: "native" })
+        if (audioSettings && audioSettings !== "")
+            files.push({ field: "f2", path: "audiosettings.json", format: "OTHER", role: "attachment" })
         return files
     }
 
@@ -1119,9 +1169,9 @@ MuseScore {
                ? scoreCommitHash : (hasCommit ? commitHash : "")
     }
 
-    function sendCommitRequest(metadata, xml, mscx, idempotencyKey, callback) {
+    function sendCommitRequest(metadata, xml, mscx, audioSettings, idempotencyKey, callback) {
         var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
-        var body = buildScoreMultipart(boundary, metadata, xml, mscx)
+        var body = buildScoreMultipart(boundary, metadata, xml, mscx, audioSettings)
 
         var xhr = new XMLHttpRequest()
         var handled = false
@@ -1206,13 +1256,14 @@ MuseScore {
                 return
             }
             var mscx = readOpenMscxText()
+            var audioSettings = readOpenAudioSettingsText()
             var parent = localParentHash()
             var metadata = {
                 branch: currentBranch,
                 parentHash: parent !== "" ? parent : null,
-                files: scoreFileEntries(mscx)
+                files: scoreFileEntries(mscx, audioSettings)
             }
-            sendSuggestionRequest(metadata, xml, mscx, function(status, body) {
+            sendSuggestionRequest(metadata, xml, mscx, audioSettings, function(status, body) {
                 suggestBusy = false
                 if (status === 200) {
                     var data = body.data || {}
@@ -1245,9 +1296,9 @@ MuseScore {
         })
     }
 
-    function sendSuggestionRequest(metadata, xml, mscx, callback) {
+    function sendSuggestionRequest(metadata, xml, mscx, audioSettings, callback) {
         var boundary = "----ScoreControl" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
-        var body = buildScoreMultipart(boundary, metadata, xml, mscx)
+        var body = buildScoreMultipart(boundary, metadata, xml, mscx, audioSettings)
         var xhr = new XMLHttpRequest()
         var handled = false
         function finish(status, response) {
@@ -1299,12 +1350,13 @@ MuseScore {
         aiSummaryScoreXml = ""
     }
 
-    function commitWithMetadata(metadata, xml, mscx, idempotencyKey) {
+    function commitWithMetadata(metadata, xml, mscx, audioSettings, idempotencyKey) {
         pendingCommitMetadata = metadata
         pendingCommitXml = xml
         pendingCommitMscx = mscx || ""
+        pendingCommitAudioSettings = audioSettings || ""
         pendingCommitKey = idempotencyKey
-        sendCommitRequest(metadata, xml, pendingCommitMscx, idempotencyKey, function(status, body) {
+        sendCommitRequest(metadata, xml, pendingCommitMscx, pendingCommitAudioSettings, idempotencyKey, function(status, body) {
             commitBusy = false
             if (status === 201) {
                 var data = body.data || {}
@@ -1431,19 +1483,20 @@ MuseScore {
                 }
 
                 var mscxText = readOpenMscxText()
+                var audioSettingsText = readOpenAudioSettingsText()
                 var metadata = {
                     branch: currentBranch,
                     parentHash: parentHash,
                     message: message,
                     newBranch: newBranch,
-                    files: scoreFileEntries(mscxText)
+                    files: scoreFileEntries(mscxText, audioSettingsText)
                 }
                 // Keep the AI's longer summary with the commit (if it still matches the score).
                 var aiSummary = aiSummaryFor(xml)
                 if (aiSummary !== "")
                     metadata.aiSummary = aiSummary
                 commitStatus = mscxText !== "" ? "Saving score & MuseScore project..." : "Saving score..."
-                commitWithMetadata(metadata, xml, mscxText, newIdempotencyKey())
+                commitWithMetadata(metadata, xml, mscxText, audioSettingsText, newIdempotencyKey())
             })
         })
     }
@@ -1469,7 +1522,7 @@ MuseScore {
         commitBusy = true
         commitError = ""
         commitStatus = "Uploading fork..."
-        commitWithMetadata(metadata, pendingCommitXml, pendingCommitMscx, newIdempotencyKey())
+        commitWithMetadata(metadata, pendingCommitXml, pendingCommitMscx, pendingCommitAudioSettings, newIdempotencyKey())
     }
 
     function loadOpenPullRequests(callback) {
@@ -2085,10 +2138,94 @@ MuseScore {
                 .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
     }
 
+    // One-time best-effort migration of legacy ScoreControl artifacts from the
+    // plugin root into scorecontrol-data/ without overwriting newer files or
+    // touching ScoreControlPlugin.qml / other plugins.
+    function migrateLegacyArtifacts(base, sub) {
+        if (artifactsMigrated || base === "" || sub === "" || base === sub)
+            return
+        artifactsMigrated = true
+        try {
+            if (Qt.platform.os === "windows") {
+                var winBase = base.replace(/\//g, "\\").replace(/"/g, "")
+                var winSub = sub.replace(/\//g, "\\").replace(/"/g, "")
+                var patterns = [
+                    winBase + "\\scorecontrol-stash-*",
+                    winBase + "\\scorecontrol-temp-*.musicxml",
+                    winBase + "\\scorecontrol-pull-*",
+                    winBase + "\\audiosettings.json",
+                    winBase + "\\*.mscx",
+                    winBase + "\\*.musicxml"
+                ]
+                var cmd = 'cmd /c "for %f in ('
+                        + patterns.map(function(p) { return '"' + p + '"' }).join(" ")
+                        + ') do @if exist "%~f" if not exist "' + winSub + '\\%~nxf" move /Y "%~f" "' + winSub + '\\" >nul 2>&1"'
+                dirProcess.start(cmd)
+            } else {
+                var unixBase = base.charAt(0) === "/" ? base : ("/" + base)
+                var unixSub = sub.charAt(0) === "/" ? sub : ("/" + sub)
+                var escBase = unixBase.replace(/'/g, "'\\''")
+                var escSub = unixSub.replace(/'/g, "'\\''")
+                var sh = "for f in "
+                       + "'" + escBase + "'/scorecontrol-stash-* "
+                       + "'" + escBase + "'/scorecontrol-temp-*.musicxml "
+                       + "'" + escBase + "'/scorecontrol-pull-* "
+                       + "'" + escBase + "'/audiosettings.json "
+                       + "'" + escBase + "'/*.mscx "
+                       + "'" + escBase + "'/*.musicxml; "
+                       + "do [ -f \"$f\" ] && mv -n \"$f\" '" + escSub + "/' 2>/dev/null || true; done"
+                dirProcess.start('/bin/sh -c "' + sh.replace(/"/g, '\\"') + '"')
+            }
+            dirProcess.waitForFinished(3000)
+        } catch (e) {
+            console.warn("Could not migrate legacy artifacts: " + e)
+        }
+    }
+
+    // Subfolder inside the plugin folder for all local plugin artifacts
+    // (pulled scores, audiosettings.json, stashes, temporary MusicXML exports).
+    // Falls back to pluginFolder() if the subfolder cannot be created.
+    function artifactsFolder() {
+        var base = pluginFolder()
+        if (base === "")
+            return ""
+        var sub = base + "/scorecontrol-data"
+        if (artifactsDirReady) {
+            migrateLegacyArtifacts(base, sub)
+            return sub
+        }
+        dirCheckFileIO.source = sub
+        if (dirCheckFileIO.exists()) {
+            artifactsDirReady = true
+            migrateLegacyArtifacts(base, sub)
+            return sub
+        }
+        try {
+            if (Qt.platform.os === "windows") {
+                var winPath = sub.replace(/\//g, "\\").replace(/"/g, "")
+                dirProcess.start('cmd /c mkdir "' + winPath + '"')
+            } else {
+                var unixPath = sub.charAt(0) === "/" ? sub : ("/" + sub)
+                var escaped = unixPath.replace(/'/g, "'\\''")
+                dirProcess.start("/bin/sh -c \"mkdir -p '" + escaped + "'\"")
+            }
+            dirProcess.waitForFinished(2000)
+        } catch (e) {
+            console.warn("Could not create scorecontrol-data folder: " + e)
+        }
+        dirCheckFileIO.source = sub
+        if (dirCheckFileIO.exists()) {
+            artifactsDirReady = true
+            migrateLegacyArtifacts(base, sub)
+            return sub
+        }
+        return base
+    }
+
     // Branch names may contain "/", which can't go in a file name.
     function stashBase(branch) {
         var branchPart = encodeURIComponent(branch || "").replace(/%/g, "~")
-        return pluginFolder() + "/scorecontrol-stash-"
+        return artifactsFolder() + "/scorecontrol-stash-"
              + currentProjectId.substring(0, 8) + "-" + branchPart
     }
 
@@ -2491,7 +2628,7 @@ MuseScore {
             failPull("Couldn't read your saved work for " + branch + ".")
             return
         }
-        var openPath = pluginFolder() + "/" + pullFileName("MUSICXML")
+        var openPath = artifactsFolder() + "/" + pullFileName("MUSICXML")
         scoreFileIO.source = openPath
         if (!scoreFileIO.write(xml)) {
             failPull("Couldn't prepare your saved work for opening.")
@@ -2627,9 +2764,8 @@ MuseScore {
                             failPull("The downloaded score could not be decoded.")
                             return
                         }
-                        var tempPath = Qt.resolvedUrl(".").toString()
-                                .replace(/^file:\/\/\/+/, "").replace(/\/+$/, "")
-                                + "/" + pullFileName(targetFile.format)
+                        var workDir = artifactsFolder()
+                        var tempPath = workDir + "/" + pullFileName(targetFile.format)
                         scoreFileIO.source = tempPath
                         var wrote = scoreFileIO.write(text)
                         if (!wrote) {
@@ -2639,6 +2775,40 @@ MuseScore {
                         // Keep pulled .mscx files on disk so curScore.path stays valid
                         // and the next commit automatically includes the .mscx native file.
                         pendingPullKeepFile = (targetFile.format === "MSCX")
+                        var audioFile = null
+                        if (targetFile.format === "MSCX") {
+                            for (var k = 0; k < files.length; ++k) {
+                                var p = String(files[k].path || "")
+                                if (p === "audiosettings.json" || p.slice(-19) === "/audiosettings.json") {
+                                    audioFile = files[k]
+                                    break
+                                }
+                            }
+                        }
+                        if (audioFile && audioFile.sha256) {
+                            apiRequest("GET", "/projects/" + encodeURIComponent(currentProjectId)
+                                       + "/blobs/" + encodeURIComponent(audioFile.sha256)
+                                       + "?encoding=base64", null,
+                                function(audioStatus, audioBody) {
+                                    if (audioStatus === 200) {
+                                        var ad = audioBody.data || {}
+                                        var ab64 = ad.base64 || ""
+                                        if (ab64 !== "") {
+                                            try {
+                                                var audioText = Qt.atob(ab64)
+                                                if (audioText) {
+                                                    scoreFileIO.source = workDir + "/audiosettings.json"
+                                                    scoreFileIO.write(audioText)
+                                                }
+                                            } catch (e) {
+                                                console.warn("Could not restore audiosettings.json: " + e)
+                                            }
+                                        }
+                                    }
+                                    beginPullReplacement(tempPath, branchName, commitHash, detail)
+                                })
+                            return
+                        }
                         beginPullReplacement(tempPath, branchName, commitHash, detail)
                     })
             })
