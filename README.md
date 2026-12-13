@@ -6,7 +6,7 @@
 
 Save versions of your score, explore alternate arrangements in separate drafts, compare bars and combine edits through merge proposals, and open your collaborators' updates without leaving MuseScore.
 
-![Version](https://img.shields.io/badge/version-0.1-0969da?style=flat-square)
+[![Release](https://img.shields.io/github/v/release/ScoreControl/musescore-plugin?style=flat-square&color=0969da)](https://github.com/ScoreControl/musescore-plugin/releases/latest)
 ![MuseScore](https://img.shields.io/badge/MuseScore_Studio-4.x-1a7f37?style=flat-square)
 ![QML](https://img.shields.io/badge/built_with-QML-41cd52?style=flat-square&logo=qt&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in_development-d4a72c?style=flat-square)
@@ -51,20 +51,22 @@ The plugin is the client half of ScoreControl. It talks to the ScoreControl webs
 
 ### 1. Download the plugin
 
-Grab **`ScoreControlPlugin.qml`** and the **`images`** folder (the header logo) from this repository, either by cloning:
+Download **`ScoreControlPlugin.qml`** using any of the options below:
+
+- **Latest GitHub Release (recommended):** grab `ScoreControlPlugin.qml` from the [Releases page](https://github.com/ScoreControl/musescore-plugin/releases/latest) or use the [direct latest-release download link](https://github.com/ScoreControl/musescore-plugin/releases/latest/download/ScoreControlPlugin.qml).
+- **ScoreControl website:** click **Download Plugin** on [scorecontrol.vercel.app](https://scorecontrol.vercel.app) (serves the latest release directly).
+- **Clone the repository:**
 
 ```bash
 git clone https://github.com/ScoreControl/musescore-plugin.git
 ```
-
-or by opening the file on GitHub and choosing **Download raw file**.
 
 > [!TIP]
 > If your browser opens the `.qml` file as plain text instead of downloading it, right-click the link and choose **Save link as…**
 
 ### 2. Move it into MuseScore's plugins folder
 
-Create a folder named `ScoreControl` inside your plugins folder and put `ScoreControlPlugin.qml` (and `images/`) in it.
+Create a folder named `ScoreControl` inside your plugins folder and put `ScoreControlPlugin.qml` in it.
 
 | OS | Default plugins folder |
 | --- | --- |
@@ -225,12 +227,25 @@ Diffs and merges need the backend's score engine (`ENGINE_URL` and `ENGINE_SECRE
 
 ```
 musescore-plugin/
-├── ScoreControlPlugin.qml   # the plugin: config, API calls, and every screen
+├── .github/workflows/release.yml  # builds GitHub Releases on vMAJOR.MINOR.PATCH tags
+├── ScoreControlPlugin.qml         # the plugin: config, API calls, and every screen
 ├── images/
-│   └── scorecontrol-white.svg  # header logo (falls back to SCORECONTROL text if missing)
-├── .gitignore               # stashes, temporary exports, downloaded scores
+│   └── scorecontrol-white.svg     # source SVG for the embedded header logo
+├── .gitignore                     # stashes, temporary exports, downloaded scores
 └── README.md
 ```
+
+**Publishing a release (`major.minor.patch`):**
+
+1. Update `version: "MAJOR.MINOR.PATCH"` near the top of `ScoreControlPlugin.qml` and commit the change to `main`.
+2. Tag the commit with `vMAJOR.MINOR.PATCH` and push the tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions (`.github/workflows/release.yml`) validates that the tag matches `ScoreControlPlugin.qml`, attaches `ScoreControlPlugin.qml` and `SHA256SUMS.txt`, and publishes the GitHub Release. The ScoreControl website's `/api/plugin/download` route automatically serves the latest published release.
 
 ---
 

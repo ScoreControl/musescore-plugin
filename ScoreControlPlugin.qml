@@ -8,7 +8,7 @@ MuseScore {
     id: scoreControlPlugin
     menuPath: "Plugins.ScoreControl"
     description: "Save score versions, compare bars, and combine arrangements right inside MuseScore"
-    version: "0.1"
+    version: "0.1.0"
     pluginType: "dock"
 
     width: 430
