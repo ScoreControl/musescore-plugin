@@ -319,6 +319,7 @@ MuseScore {
     property string accessToken: ""
     property string refreshToken: ""
     property bool keepSignedIn: true
+    property bool canPersistSession: false
     property bool sessionDirChecked: false
     property string cachedPrivateSessionDir: ""
     property bool sessionRestoreAttempted: false
@@ -335,6 +336,7 @@ MuseScore {
     }
 
     // Resolve a private, non-synced user-local app-data folder OUTSIDE Documents/.
+    // Verifies writability with a probe file (avoiding FileIO.exists() on directories/hidden folders).
     // Fails closed (returns "") if a private location cannot be verified or created,
     // so tokens are never written inside Documents/ or OneDrive/iCloud folders.
     function privateSessionDir() {
@@ -342,6 +344,7 @@ MuseScore {
             return cachedPrivateSessionDir
         sessionDirChecked = true
         cachedPrivateSessionDir = ""
+        canPersistSession = false
 
         var pf = pluginFolder()
         if (pf === "")
@@ -365,41 +368,43 @@ MuseScore {
             var linMatch = pf.match(/^\/?(home\/[^\/]+)/)
             if (!linMatch)
                 return ""
-            parentDir = "/" + linMatch[1] + "/.config"
-            targetDir = parentDir + "/scorecontrol"
+            parentDir = "/" + linMatch[1]
+            targetDir = parentDir + "/.config/scorecontrol"
         } else {
             return ""
         }
 
-        // Verify the OS user's app-data parent exists before creating our subfolder.
-        if (Qt.platform.os !== "linux") {
-            dirCheckFileIO.source = parentDir
+        try {
+            if (Qt.platform.os === "windows") {
+                var winParent = parentDir.replace(/\//g, "\\").replace(/"/g, "")
+                var winTarget = targetDir.replace(/\//g, "\\").replace(/"/g, "")
+                dirProcess.start('cmd /c if exist "' + winParent + '" if not exist "' + winTarget + '" mkdir "' + winTarget + '"')
+            } else {
+                var escParent = parentDir.replace(/'/g, "'\\''")
+                var escDir = targetDir.replace(/'/g, "'\\''")
+                dirProcess.start("/bin/sh -c \"if [ -d '" + escParent + "' ]; then mkdir -p '" + escDir + "' && chmod 700 '" + escDir + "'; fi\"")
+            }
+            dirProcess.waitForFinished(2000)
+        } catch (e) {
+            console.warn("Could not create private session folder: " + e)
+            return ""
+        }
+
+        // Verify writability with a regular probe file (FileIO.exists() on hidden/system dirs is unreliable).
+        var probePath = targetDir + "/.sc-probe"
+        try {
+            dirCheckFileIO.source = probePath
+            dirCheckFileIO.write("ok")
             if (!dirCheckFileIO.exists())
                 return ""
-        }
-
-        dirCheckFileIO.source = targetDir
-        if (!dirCheckFileIO.exists()) {
-            try {
-                if (Qt.platform.os === "windows") {
-                    var winTarget = targetDir.replace(/\//g, "\\").replace(/"/g, "")
-                    dirProcess.start('cmd /c mkdir "' + winTarget + '"')
-                } else {
-                    var escDir = targetDir.replace(/'/g, "'\\''")
-                    dirProcess.start("/bin/sh -c \"mkdir -p '" + escDir + "' && chmod 700 '" + escDir + "'\"")
-                }
-                dirProcess.waitForFinished(2000)
-            } catch (e) {
-                console.warn("Could not create private session folder: " + e)
-                return ""
-            }
-        }
-
-        dirCheckFileIO.source = targetDir
-        if (!dirCheckFileIO.exists())
+            dirCheckFileIO.remove()
+        } catch (e) {
+            console.warn("Private session folder is not writable: " + e)
             return ""
+        }
 
         cachedPrivateSessionDir = targetDir
+        canPersistSession = true
         return cachedPrivateSessionDir
     }
 
@@ -3348,13 +3353,6 @@ MuseScore {
         accessToken = ""
         refreshToken = ""
         clearPersistedSession()
-        if (backendLoggedIn) {
-            apiRequest("POST", "/auth/logout", {}, function(status, body) {
-                if (status < 200 || status >= 300)
-                    authInfo = "Signed out here, but the server could not end the session: "
-                               + apiErrorText(status, body)
-            })
-        }
         userEmail = ""
         authError = ""
         authInfo = ""
@@ -3385,8 +3383,14 @@ MuseScore {
         clearForms()
         resetCreateProjectForm()
         currentScreen = "login"
-        if (token !== "")
-            authRequest("/auth/v1/logout", {}, token, function(status, body) {})
+        if (token !== "") {
+            authRequest("/auth/v1/logout", {}, token, function(status, body) {
+                if (status !== 204 && status !== 200 && status !== 401 && status !== 403) {
+                    authInfo = "Signed out here, but the server could not end the session: "
+                               + errorText(status, body)
+                }
+            })
+        }
     }
 
     Control {
@@ -3525,7 +3529,7 @@ MuseScore {
 
                         CheckBox {
                             id: keepSignedInCheck
-                            visible: privateSessionDir() !== ""
+                            visible: canPersistSession
                             checked: keepSignedIn
                             enabled: !authBusy
                             text: "Keep me signed in on this computer"
