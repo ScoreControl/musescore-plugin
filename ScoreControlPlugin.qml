@@ -216,6 +216,7 @@ MuseScore {
     property string trackedScoreName: ""
     property string scoreProjectId: ""
     property string scoreProjectName: ""
+    property string scoreBranch: ""
     property string scoreCommitHash: ""
     property string syncState: ""
     property string syncError: ""
@@ -1165,7 +1166,8 @@ MuseScore {
     // The commit the open score came from, when the plugin knows it;
     // otherwise the branch's latest. "" for a branch with no commits.
     function localParentHash() {
-        return (trackedScoreIsOpen() && scoreProjectId === currentProjectId && scoreCommitHash !== "")
+        var sameBranch = scoreBranch === "" || scoreBranch === currentBranch
+        return (trackedScoreIsOpen() && scoreProjectId === currentProjectId && sameBranch && scoreCommitHash !== "")
                ? scoreCommitHash : (hasCommit ? commitHash : "")
     }
 
@@ -1366,6 +1368,7 @@ MuseScore {
                 commitError = ""
                 newCommitMessage.text = ""
                 newCommitDescription.text = ""
+                forkBranchName = ""
                 clearSuggestion()
                 syncedScoreXml = normalizeScoreXml(xml)
                 if (b.name)
@@ -2326,6 +2329,51 @@ MuseScore {
         stashError = ""
     }
 
+    // Switch the active draft WITHOUT pulling/overwriting the score currently
+    // open in MuseScore (e.g., when adding a local/untracked score to a draft).
+    function switchBranchKeepingOpenScore(targetBranch) {
+        targetBranch = (targetBranch || "").trim()
+        if (targetBranch === "" || stashBusy)
+            return
+        stashPrompt = ""
+        stashContinue = null
+        stashTargetInfo = null
+        stashError = ""
+        currentBranch = targetBranch
+        restoredStashBranch = ""
+        syncedScoreXml = ""
+        // Detach from any previous branch's commit hash so saving attaches to targetBranch's head.
+        if (scoreProjectId !== currentProjectId || (scoreBranch !== "" && scoreBranch !== targetBranch) || readScoreTag("branch") !== targetBranch) {
+            scoreCommitHash = ""
+            scoreBranch = ""
+        }
+        forkBranchName = ""
+        commitError = ""
+        clearCommit()
+        loadCurrentCommit()
+        refreshSyncStatus()
+        homeNotice = "Switched to " + displayBranch(targetBranch) + " — keeping your open score."
+        if (currentScreen === "branches")
+            currentScreen = "home"
+    }
+
+    function activeBranchOptions() {
+        var opts = []
+        var foundCurrent = false
+        for (var i = 0; i < projectBranches.length; ++i) {
+            var b = projectBranches[i]
+            if (b.archived)
+                continue
+            if (b.name === currentBranch)
+                foundCurrent = true
+            opts.push({ name: b.name, label: displayBranch(b.name) })
+        }
+        if (!foundCurrent && currentBranch !== "") {
+            opts.unshift({ name: currentBranch, label: displayBranch(currentBranch) })
+        }
+        return opts
+    }
+
     // ------------------------------------------------------------------
     // CHANGE DETECTION: export the open score and compare it with the
     // version last committed or opened. MuseScore 4 plugins can't ask
@@ -2442,6 +2490,7 @@ MuseScore {
         trackedScoreName = openScoreName()
         scoreProjectId = project
         scoreProjectName = readScoreTag("projectName")
+        scoreBranch = readScoreTag("branch")
         scoreCommitHash = readScoreTag("commit")
     }
 
@@ -2451,6 +2500,7 @@ MuseScore {
         writeScoreTags(currentProjectId, currentProjectName, currentBranch, commit || "")
         scoreProjectId = currentProjectId
         scoreProjectName = currentProjectName
+        scoreBranch = currentBranch
         scoreCommitHash = commit || ""
     }
 
@@ -2459,6 +2509,7 @@ MuseScore {
         trackedScoreName = ""
         scoreProjectId = ""
         scoreProjectName = ""
+        scoreBranch = ""
         scoreCommitHash = ""
     }
 
@@ -2476,8 +2527,9 @@ MuseScore {
             syncState = "otherProject"
             return
         }
+        var sameBranch = scoreBranch === "" || scoreBranch === currentBranch
         var known = trackedScoreIsOpen() && scoreProjectId === currentProjectId
-                    && scoreCommitHash !== ""
+                    && sameBranch && scoreCommitHash !== ""
         var generation = ++syncGeneration
         if (syncState !== "noScore")
             syncState = "checking"
@@ -2674,8 +2726,12 @@ MuseScore {
                 break
             }
         }
-        if (!branch || !branch.headHash) {
-            branchesError = "This branch has no commits to pull."
+        if (!branch) {
+            branchesError = "That draft could not be found."
+            return
+        }
+        if (!branch.headHash) {
+            switchBranchKeepingOpenScore(branchName)
             return
         }
         var headHash = branch.headHash
@@ -4575,6 +4631,7 @@ MuseScore {
                     suggestError = ""
                     mscxEditing = false
                     openMscxPath = resolveOpenMscxPath()
+                    loadProjectBranches()
                 }
 
                 Column {
@@ -4609,9 +4666,45 @@ MuseScore {
                         font.bold: true
                     }
 
-                    Text {
-                        text: "Draft: " + displayBranch(currentBranch)
-                        color: themeInk2
+                    Row {
+                        width: parent.width
+                        spacing: 8
+
+                        Text {
+                            id: commitDraftLabel
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Draft:"
+                            font.bold: true
+                            color: themeInk2
+                        }
+
+                        ComboBox {
+                            id: commitBranchCombo
+                            palette.button: "#ffffff"
+                            palette.buttonText: themeInk
+                            width: parent.width - commitDraftLabel.width - parent.spacing
+                            height: 36
+                            font.pixelSize: 12
+                            model: currentScreen === "commit"
+                                   ? (projectBranches, activeBranchOptions())
+                                   : []
+                            textRole: "label"
+                            currentIndex: {
+                                var opts = model || []
+                                for (var i = 0; i < opts.length; ++i) {
+                                    if (opts[i].name === currentBranch)
+                                        return i
+                                }
+                                return 0
+                            }
+                            enabled: !commitBusy && !suggestBusy && count > 0
+                            onActivated: function(idx) {
+                                var opts = model || []
+                                if (idx >= 0 && idx < opts.length && opts[idx].name !== currentBranch) {
+                                    switchBranchKeepingOpenScore(opts[idx].name)
+                                }
+                            }
+                        }
                     }
 
                     // SCORE FILE: is the .mscx going up with this commit?
@@ -6375,6 +6468,15 @@ MuseScore {
                                   : (stashTargetBranch === stashFromBranch ? "Save and update" : "Save and switch")
                             enabled: !stashBusy
                             onClicked: stashAndSwitch()
+                        }
+
+                        Button {
+                            visible: stashPrompt === "leave" && stashTargetBranch !== stashFromBranch
+                            width: parent.width
+                            height: 36
+                            text: "Keep open score & switch to " + displayBranch(stashTargetBranch)
+                            enabled: !stashBusy
+                            onClicked: switchBranchKeepingOpenScore(stashTargetBranch)
                         }
 
                         Button {
