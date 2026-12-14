@@ -190,10 +190,6 @@ MuseScore {
     FileIO {
         id: stashFileIO
     }
-
-    FileIO {
-        id: sessionFileIO
-    }
     property string stashPrompt: ""          // "", "leave" or "restore"
     property string stashFromBranch: ""
     property string stashTargetBranch: ""
@@ -318,221 +314,6 @@ MuseScore {
     property string authStage: ""
     property string accessToken: ""
     property string refreshToken: ""
-    property bool keepSignedIn: true
-    property bool canPersistSession: false
-    property bool sessionDirChecked: false
-    property string cachedPrivateSessionDir: ""
-    property bool sessionRestoreAttempted: false
-
-    Timer {
-        id: sessionRestoreTimer
-        interval: 80
-        repeat: false
-        onTriggered: restorePersistedSession()
-    }
-
-    Component.onCompleted: {
-        sessionRestoreTimer.start()
-    }
-
-    // Resolve a private, non-synced user-local app-data folder OUTSIDE Documents/.
-    // Verifies writability with a probe file (avoiding FileIO.exists() on directories/hidden folders).
-    // Fails closed (returns "") if a private location cannot be verified or created,
-    // so tokens are never written inside Documents/ or OneDrive/iCloud folders.
-    function privateSessionDir() {
-        if (sessionDirChecked)
-            return cachedPrivateSessionDir
-        sessionDirChecked = true
-        cachedPrivateSessionDir = ""
-        canPersistSession = false
-
-        var pf = pluginFolder()
-        if (pf === "")
-            return ""
-
-        var parentDir = ""
-        var targetDir = ""
-        if (Qt.platform.os === "windows") {
-            var winMatch = pf.match(/^([A-Za-z]:\/Users\/[^\/]+)/i)
-            if (!winMatch)
-                return ""
-            parentDir = winMatch[1] + "/AppData/Local"
-            targetDir = parentDir + "/ScoreControl"
-        } else if (Qt.platform.os === "osx") {
-            var macMatch = pf.match(/^\/?(Users\/[^\/]+)/)
-            if (!macMatch)
-                return ""
-            parentDir = "/" + macMatch[1] + "/Library/Application Support"
-            targetDir = parentDir + "/ScoreControl"
-        } else if (Qt.platform.os === "linux") {
-            var linMatch = pf.match(/^\/?(home\/[^\/]+)/)
-            if (!linMatch)
-                return ""
-            parentDir = "/" + linMatch[1]
-            targetDir = parentDir + "/.config/scorecontrol"
-        } else {
-            return ""
-        }
-
-        try {
-            if (Qt.platform.os === "windows") {
-                var winParent = parentDir.replace(/\//g, "\\").replace(/"/g, "")
-                var winTarget = targetDir.replace(/\//g, "\\").replace(/"/g, "")
-                dirProcess.start('cmd /c if exist "' + winParent + '" if not exist "' + winTarget + '" mkdir "' + winTarget + '"')
-            } else {
-                var escParent = parentDir.replace(/'/g, "'\\''")
-                var escDir = targetDir.replace(/'/g, "'\\''")
-                dirProcess.start("/bin/sh -c \"if [ -d '" + escParent + "' ]; then mkdir -p '" + escDir + "' && chmod 700 '" + escDir + "'; fi\"")
-            }
-            dirProcess.waitForFinished(2000)
-        } catch (e) {
-            console.warn("Could not create private session folder: " + e)
-            return ""
-        }
-
-        // Verify writability with a regular probe file (FileIO.exists() on hidden/system dirs is unreliable).
-        var probePath = targetDir + "/.sc-probe"
-        try {
-            dirCheckFileIO.source = probePath
-            dirCheckFileIO.write("ok")
-            if (!dirCheckFileIO.exists())
-                return ""
-            dirCheckFileIO.remove()
-        } catch (e) {
-            console.warn("Private session folder is not writable: " + e)
-            return ""
-        }
-
-        cachedPrivateSessionDir = targetDir
-        canPersistSession = true
-        return cachedPrivateSessionDir
-    }
-
-    function sessionFilePath() {
-        var dir = privateSessionDir()
-        return dir !== "" ? (dir + "/session.json") : ""
-    }
-
-    function lockSessionFilePermissions(path) {
-        if (path === "" || Qt.platform.os === "windows")
-            return
-        try {
-            var esc = path.replace(/'/g, "'\\''")
-            dirProcess.start("/bin/sh -c \"chmod 600 '" + esc + "'\"")
-            dirProcess.waitForFinished(1500)
-        } catch (e) {
-            console.warn("Could not set session file permissions: " + e)
-        }
-    }
-
-    function clearLegacyDocumentsSession() {
-        try {
-            var legacy = artifactsFolder()
-            if (legacy !== "") {
-                sessionFileIO.source = legacy + "/scorecontrol-session.json"
-                if (sessionFileIO.exists())
-                    sessionFileIO.remove()
-            }
-        } catch (e) {
-            // ignore cleanup errors
-        }
-    }
-
-    function savePersistedSession() {
-        clearLegacyDocumentsSession()
-        if (!keepSignedIn || refreshToken === "")
-            return
-        var path = sessionFilePath()
-        if (path === "")
-            return
-        try {
-            sessionFileIO.source = path
-            sessionFileIO.write(JSON.stringify({
-                serverOrigin: serverOrigin,
-                refreshToken: refreshToken,
-                userEmail: userEmail,
-                currentUserId: currentUserId,
-                savedAt: new Date().toISOString()
-            }))
-            lockSessionFilePermissions(path)
-        } catch (e) {
-            console.warn("Could not save session: " + e)
-        }
-    }
-
-    function clearPersistedSession() {
-        clearLegacyDocumentsSession()
-        var path = sessionFilePath()
-        if (path === "")
-            return
-        try {
-            sessionFileIO.source = path
-            if (sessionFileIO.exists())
-                sessionFileIO.remove()
-        } catch (e) {
-            console.warn("Could not clear saved session: " + e)
-        }
-    }
-
-    function restorePersistedSession() {
-        if (sessionRestoreAttempted || backendLoggedIn || authBusy)
-            return
-        sessionRestoreAttempted = true
-        clearLegacyDocumentsSession()
-        var path = sessionFilePath()
-        if (path === "")
-            return
-        var saved = null
-        try {
-            sessionFileIO.source = path
-            if (!sessionFileIO.exists())
-                return
-            saved = JSON.parse(sessionFileIO.read())
-        } catch (e) {
-            clearPersistedSession()
-            return
-        }
-        if (!saved || !saved.refreshToken || saved.serverOrigin !== serverOrigin)
-            return
-
-        keepSignedIn = true
-        authBusy = true
-        authStage = "Restoring your session..."
-        authError = ""
-        authInfo = ""
-        apiRequest("POST", "/auth/refresh", { refreshToken: saved.refreshToken }, function(status, body) {
-            if (status === 200) {
-                var data = body.data || {}
-                if (data.accessToken) {
-                    accessToken = data.accessToken
-                    refreshToken = data.refreshToken || saved.refreshToken
-                    var user = data.user || {}
-                    currentUserId = user.id || saved.currentUserId || ""
-                    userEmail = user.email || user.username || saved.userEmail || ""
-                    backendLoggedIn = true
-                    savePersistedSession()
-                    authStage = "Loading your projects..."
-                    loadProjects(function(loaded) {
-                        authBusy = false
-                        authStage = ""
-                        if (loaded && userProjects.length === 0)
-                            currentScreen = "createProject"
-                        else
-                            currentScreen = "dashboard"
-                    })
-                    return
-                }
-            }
-            authBusy = false
-            authStage = ""
-            if (status === 401 || status === 400) {
-                // Token expired or revoked — remove stale session quietly.
-                clearPersistedSession()
-            } else {
-                authInfo = "Could not reach ScoreControl to restore your session. Sign in below or try again when online."
-            }
-        })
-    }
     property string userEmail: ""
     property string currentUserId: ""
 
@@ -731,10 +512,6 @@ MuseScore {
                 var user = data.user || {}
                 currentUserId = user.id || ""
                 userEmail = user.email || user.username || email
-                if (keepSignedIn)
-                    savePersistedSession()
-                else
-                    clearPersistedSession()
             }
             backendLoggedIn = (status === 200 && accessToken !== "")
             callback(backendLoggedIn,
@@ -3352,7 +3129,6 @@ MuseScore {
         var token = accessToken
         accessToken = ""
         refreshToken = ""
-        clearPersistedSession()
         userEmail = ""
         authError = ""
         authInfo = ""
@@ -3525,16 +3301,6 @@ MuseScore {
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
                             width: parent.width
-                        }
-
-                        CheckBox {
-                            id: keepSignedInCheck
-                            visible: canPersistSession
-                            checked: keepSignedIn
-                            enabled: !authBusy
-                            text: "Keep me signed in on this computer"
-                            font.pixelSize: 12
-                            onCheckedChanged: keepSignedIn = checked
                         }
 
                         Button {
